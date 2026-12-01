@@ -53,6 +53,14 @@ changes. To update Caddy, change both the tag and the digest on the
 - For `/oauth/token` and `/oauth/register` only, an error with status 502 to 504, such as an
   unreachable gateway, is answered with `503`, `Content-Type: application/json` and the body
   `{"error":"temporarily_unavailable"}`. Other paths and other statuses keep their own status.
+- Its log lines carry no request or response headers. Clients send their access token, and
+  sometimes a person's own credentials for a server, in request headers, so a log that keeps
+  headers keeps those secrets. Four values are written as fields of their own: the user
+  agent, the MCP method, the MCP protocol version and the `WWW-Authenticate` answer. The
+  access log itself is off until you uncomment the `log` block of the site.
+
+With a proxy of your own in place of Caddy, give its access log the same rule: write no
+request headers, or only the ones you name.
 
 ## Quick start without Caddy
 

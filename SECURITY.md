@@ -51,6 +51,9 @@ Anything that lets a person do what the gateway is there to prevent, for example
   operator's own network. Admins are trusted with that reach.
 - A secret header read on the network between the gateway and a server that an admin
   chose to reach over plain `http`.
+- A token or a person's credential read from the access log of a proxy the operator set up
+  to log request headers. The Caddyfile in this repository logs none; `docs/DOCKER.md` gives
+  the rule for other proxies.
 - Findings from an automated scanner with no demonstrated impact.
 
 ## Known limits
