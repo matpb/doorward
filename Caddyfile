@@ -1,6 +1,18 @@
 {
 	# Admin API off: nothing may change the running configuration.
 	admin off
+	# Caddy's own log lines (proxy warnings, other hosts) never carry request or response headers.
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "(/reset/|/invite/|/account/disconnect/)[^/?]+" "${1}REDACTED"
+				request>uri regexp "\?.*$" "?REDACTED"
+				request>headers delete
+				resp_headers delete
+			}
+		}
+	}
 	servers {
 		# HTTP/3 needs a UDP port, which the stack does not publish.
 		protocols h1 h2
