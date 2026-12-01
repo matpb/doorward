@@ -34,15 +34,20 @@
 		}
 	}
 	# Filtered access log, off by default: uncomment to use; other Host names bypass it.
+	# No request or response header is logged, except the four fields appended below.
 	# log {
 	# 	format filter {
 	# 		wrap json
 	# 		fields {
 	# 			request>uri regexp "(/reset/|/invite/|/account/disconnect/)[^/?]+" "${1}REDACTED"
 	# 			request>uri regexp "\?.*$" "?REDACTED"
-	# 			request>headers>Authorization delete
-	# 			request>headers>Cookie delete
+	# 			request>headers delete
+	# 			resp_headers delete
 	# 		}
 	# 	}
 	# }
+	# log_append user_agent {http.request.header.User-Agent}
+	# log_append mcp_method {http.request.header.Mcp-Method}
+	# log_append mcp_protocol {http.request.header.Mcp-Protocol-Version}
+	# log_append www_authenticate {http.response.header.Www-Authenticate}
 }
