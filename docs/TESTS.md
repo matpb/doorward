@@ -3383,3 +3383,79 @@ for a server the user is not assigned to, or a sign-in redirect for a signed-out
     `All off` stores a row for each allowed tool only, and the activity count leaves the denied tool out.
 17. `a_shown_name_that_is_not_an_allowed_catalog_tool_stores_nothing`: a made-up name and a denied name in `shown`
     store nothing; an allowed name shown and unchecked is stored.
+
+## s106_uploads.rs (statements 106 to 108 and 111 to 113)
+
+The contract of file uploads, written before the code. `common/uploads.rs` holds the helpers: a fake
+upstream that answers MCP on `/mcp` and keeps every other request with its body, on one port. "bob on s"
+is bob assigned to server `s`, added with upload path `/upload` and the secret header. A test mints an
+upload address by calling `echo` and reading `Doorward-Upload-Url` from what the upstream received; the
+same call must carry one `Doorward-Upload-Caller` of 43 base64url characters. The
+upload path is posted as `upload_path` by `add_server_with_upload_path` in `common/admin.rs`.
+
+1. `a_file_put_on_the_address_from_a_server_endpoint_call_reaches_the_upload_path_byte_for_byte_in_both_protocol_generations`:
+   on `/s`, for a session and a stateless client, the address is `{public_url}/s/uploads/dw_up_` and 43
+   base64url characters with `Doorward-Upload-Expires: 600`; 100000 bytes reach `/upload/{token}`
+   unchanged with only the length, `application/octet-stream`, the secret and the gateway's User-Agent;
+   the JSON answer comes back with `nosniff`, `sandbox` and `no-store`.
+2. `a_file_put_on_the_address_from_a_combined_endpoint_call_reaches_the_upload_path_byte_for_byte_in_both_protocol_generations`:
+   the same through `/mcp`; the address names `s`, never `mcp`.
+3. `the_server_form_saves_shows_and_clears_the_upload_path`: the server page's `upload_path` field shows
+   the saved path, an upload goes to it, and an empty or absent field turns uploads off.
+4. `the_server_form_accepts_a_path_of_plain_segments_and_refuses_every_other_upload_path`: paths up to 128
+   characters of plain segments are saved; no leading slash, `.`, `..`, empty segments, a trailing slash,
+   a percent sign, `?`, `#`, a backslash, a space and 129 characters answer 400 on create and update.
+5. `a_header_name_that_starts_with_doorward_is_refused_for_the_secret_and_for_declared_headers`.
+6. `with_uploads_off_a_call_carries_no_upload_header_and_the_upload_address_answers_404`.
+7. `a_token_refreshed_after_the_call_still_uploads`: the access token of the call has expired and been
+   refreshed; the ticket still uploads.
+8. `the_upload_answer_keeps_a_2xx_or_4xx_status_and_turns_every_other_into_502`: a table of statuses and
+   content types, a body of 64 KiB and one a byte over, and no other upstream header passed on.
+9. `an_upload_writes_one_activity_row_of_kind_upload_with_the_tool_outcome_and_size`.
+10. `uploads_change_no_tool_call_count_on_the_dashboards_or_the_activity_page`: the overview's charts and
+    the activity page under each tool-call filter read the same after a good, a failed and a refused upload.
+11. `a_25_mib_upload_keeps_the_gateway_process_memory_flat`: the real binary, restarted after setup; its
+    peak resident memory is reset through `/proc/<pid>/clear_refs` and grows by less than 12288 KiB during
+    an upload of 26214400 bytes. Linux only.
+12. `the_upload_caller_value_is_the_same_for_one_user_on_one_server_and_differs_for_another_user_or_server`:
+    one value across calls, both protocol generations, connections, both endpoints and a refreshed token a
+    day later; another one for another user and for another server; no plain form of the email or user id.
+
+## s109_upload_abuse.rs (statements 107 to 113)
+
+Abuse cases of file uploads. Each test first makes an upload that succeeds, so a refusal cannot pass
+because the feature is missing. "The one 404" is the status, the headers but `date`, and the body of a
+well-formed ticket that was never made. Where nothing may be sent, the upstream must have no upload.
+
+1. `a_used_ticket_gets_404_and_the_upstream_sees_one_upload`.
+2. `of_twenty_concurrent_uploads_on_one_ticket_exactly_one_reaches_the_upstream`.
+3. `an_unknown_expired_malformed_or_wrong_slug_ticket_gets_the_same_404`: also works at 599 seconds.
+4. `a_ticket_for_one_server_is_refused_on_the_path_of_another`.
+5. `a_ticket_is_refused_once_the_connection_is_revoked`, `..._the_user_is_disabled`,
+   `..._the_password_is_changed`, `..._the_user_is_unassigned` and `..._a_stored_value_is_changed`: the one
+   404 and one `upload` row with outcome `refused`.
+6. `a_ticket_is_refused_once_a_new_rule_denies_its_tool` and `..._its_tool_is_switched_off`.
+7. `a_ticket_is_refused_once_uploads_are_turned_off`, `..._the_upload_path_is_changed`,
+   `..._the_upstream_address_is_changed` and `..._the_slug_is_changed`.
+8. `access_removed_while_the_body_is_arriving_never_lets_the_upstream_receive_a_complete_body`.
+9. `access_removed_while_the_answer_is_awaited_keeps_the_answer_from_the_caller`.
+10. `denied_switched_off_and_unlisted_calls_carry_nothing_upstream`.
+11. `no_request_but_an_allowed_tool_call_carries_an_upload_header`: handshakes, lists, the catalog refresh,
+    the lock-down check, GET and DELETE, on both endpoints.
+12. `an_upload_header_sent_by_the_client_never_reaches_the_upstream`: the three headers upstream carry
+    the gateway's values only.
+13. `an_upload_address_with_a_percent_sign_an_empty_segment_or_an_extra_segment_never_reaches_the_upstream`:
+    raw request lines.
+14. `an_upload_address_under_a_reserved_first_segment_is_the_same_not_found_page_for_every_method`.
+15. `an_upload_without_a_plain_exact_length_in_bounds_is_refused_and_keeps_its_ticket`: 411, 400 and 413
+    keep the ticket; two length headers that disagree are refused; `limits.upload_bytes` moves the limit.
+16. `a_body_shorter_than_declared_never_completes_upstream`.
+17. `a_trickled_body_ends_at_the_upload_deadline_and_frees_its_slot`: `limits.upload_seconds` is 3.
+18. `a_third_running_upload_of_a_user_gets_429_and_keeps_its_ticket_while_another_user_uploads`.
+19. `a_redirect_401_500_html_cookie_oversize_or_missing_answer_of_the_upstream_is_contained`.
+20. `the_callers_credentials_and_header_values_never_go_upstream_with_the_upload`.
+21. `no_ticket_token_or_upload_address_appears_in_activity_rows_the_export_or_standard_error`: the real
+    binary.
+22. `get_head_post_delete_and_options_do_not_use_up_a_ticket_and_send_no_cors_headers`: 405 with
+    `Allow: PUT`, and 403 for a foreign Origin.
+23. `an_upload_to_a_stopped_upstream_answers_502_uses_up_the_ticket_and_writes_one_row`.

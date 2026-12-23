@@ -84,6 +84,11 @@ impl Run {
         Run { child, logs }
     }
 
+    /// The process id of the binary.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Everything the process has written to stderr so far.
     pub fn stderr(&self) -> String {
         read_log(&self.logs.path().join("stderr.txt"))

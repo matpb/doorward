@@ -62,6 +62,34 @@ pub async fn update_server(c: &TestClient, id: &str, spec: &ServerSpec<'_>) -> P
     c.submit(&path, &path, &server_fields(spec)).await
 }
 
+/// `add_server_page` with the `upload_path` field of statement 106; empty leaves uploads off.
+/// Unused by harness_client, which includes this file by path.
+#[allow(dead_code)]
+pub async fn add_server_with_upload_path(
+    c: &TestClient,
+    spec: &ServerSpec<'_>,
+    upload_path: &str,
+) -> Page {
+    let mut fields = server_fields(spec);
+    fields.push(("upload_path", upload_path));
+    c.submit("/admin/servers", "/admin/servers", &fields).await
+}
+
+/// `update_server` with the `upload_path` field of statement 106; empty turns uploads off.
+/// Unused by harness_client, which includes this file by path.
+#[allow(dead_code)]
+pub async fn update_server_with_upload_path(
+    c: &TestClient,
+    id: &str,
+    spec: &ServerSpec<'_>,
+    upload_path: &str,
+) -> Page {
+    let path = server_path(id);
+    let mut fields = server_fields(spec);
+    fields.push(("upload_path", upload_path));
+    c.submit(&path, &path, &fields).await
+}
+
 pub async fn delete_server(c: &TestClient, id: &str) -> Page {
     let path = server_path(id);
     c.submit(&path, &format!("{path}/delete"), &[]).await
