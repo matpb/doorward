@@ -20,12 +20,13 @@ use super::budget::Reservation;
 use super::catalog::{self, RefreshError, SESSION, STATELESS};
 use super::combined_stream::{self, Call};
 use super::handle::{
-    INVALID, NOT_LISTED, Owed, TOOL_LIMIT, answer_for, bare, cut, is_withheld_kind, not_allowed,
+    INVALID, NOT_LISTED, TOOL_LIMIT, answer_for, bare, cut, is_withheld_kind, not_allowed,
     withheld_text,
 };
 use super::intake::{Intake, intake};
 use super::links::{self, Answer, Ask, Owner};
-use super::stream::{ACCESS_LOST, CHECK_FAILED, Owned, detail_of};
+use super::stream::{ACCESS_LOST, CHECK_FAILED, Owed, Owned, detail_of};
+use super::uploads;
 use super::upstream::{
     self, Cause, Fault, Kind, LIST_LIMIT, TargetError, budget_refused, time_limit,
 };
@@ -517,6 +518,7 @@ async fn run_call(
         name: tool,
         arguments,
         progress_token,
+        upload: uploads::offer(state, caller, &target, tool),
     };
     let client_stateless = message.generation == Generation::Stateless;
     let sent = match state

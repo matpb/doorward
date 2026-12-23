@@ -1374,6 +1374,7 @@ async fn state_of(gw: &Gateway) -> AppState {
         limiter,
         links: Arc::new(crate::proxy::links::Links::new()),
         turns: Arc::new(crate::proxy::combined::Turns::default()),
+        tickets: Arc::default(),
         config,
     }
 }

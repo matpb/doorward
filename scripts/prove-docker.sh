@@ -12,6 +12,7 @@ UPSTREAM_SCRIPT="$ROOT/scripts/prove/fake_upstream.py"
 CADDY_FILES=(-f "$ROOT/compose.caddy.yaml" -f "$ROOT/scripts/prove/compose.caddy.proof.yaml")
 PLAIN_FILES=(-f "$ROOT/compose.yaml" -f "$ROOT/scripts/prove/compose.proof.yaml")
 CALLERS=(doorward-proof-caller-1 doorward-proof-caller-2)
+ACCESS_LOG_CADDY=doorward-proof-access-log
 # The tight general limit of A12: room for the health probe, the sign-in and the MCP calls of A13 and A14.
 LIMITED_BURST=10
 
@@ -33,7 +34,7 @@ cleanup() {
     trap - EXIT
     set +e
     local name
-    for name in "${CALLERS[@]}"; do
+    for name in "${CALLERS[@]}" "$ACCESS_LOG_CADDY"; do
         docker rm -fv "$name" >/dev/null 2>&1
     done
     if [[ -n "$ENV_FILE" && -f "$ENV_FILE" ]]; then
@@ -196,6 +197,30 @@ caddy_edge_address() {
     docker inspect -f "{{with index .NetworkSettings.Networks \"${PROJECT}_edge\"}}{{.IPAddress}}{{end}}" "$CADDY_ID"
 }
 
+# A11g: the Caddyfile's optional access log, uncommented, in a Caddy without a network.
+access_log_redacts() {
+    local name="$ACCESS_LOG_CADDY" image path log
+    image="$(docker inspect -f '{{.Config.Image}}' "$CADDY_ID")"
+    sed '/^\t# log {$/,/^\t# log_append www_authenticate/ s/^\t# /\t/' "$ROOT/Caddyfile" > "$WORK/access-log.Caddyfile"
+    chmod 644 "$WORK/access-log.Caddyfile"
+    docker run -d --name "$name" --network none -e DOORWARD_PUBLIC_URL=http://localhost:8080 \
+        -v "$WORK/access-log.Caddyfile:/etc/caddy/Caddyfile:ro" "$image" >/dev/null
+    for _ in {1..50}; do
+        docker logs "$name" 2>&1 | grep -q 'serving initial configuration' && break
+        sleep 0.2
+    done
+    for path in s/uploads/dw_up_LEAK/LEAK s/UPLOADS/dw_up_LEAK/LEAK s/upload%73/dw_up_LEAK/LEAK reset/LEAK 'x?code=LEAK'; do
+        docker exec "$name" wget -q -O /dev/null "http://localhost:8080/$path" >/dev/null 2>&1 || true
+    done
+    log="$(docker logs "$name" 2>&1)"
+    docker rm -fv "$name" >/dev/null
+    [[ "$(grep -c '"uri":"[^"]*REDACTED' <<< "$log")" == 5 ]] || die "A11g access log: five redacted addresses expected"
+    if grep -q LEAK <<< "$log"; then
+        die "A11g access log: part of a secret address is in it"
+    fi
+    pass "A11g the optional access log keeps no part of an upload, reset or query secret"
+}
+
 stage_a() {
     local started old_gw warnings_before warnings_after
 
@@ -238,6 +263,16 @@ stage_a() {
     driver app --port "$HTTPS_PORT" --ca "$WORK/root.crt"
     driver mcp --port "$HTTPS_PORT" --ca "$WORK/root.crt"
     driver limits --port "$HTTPS_PORT" --ca "$WORK/root.crt"
+
+    # A11b to A11f: uploads through Caddy; no part of an upload link in either container's log.
+    driver upload --port "$HTTPS_PORT" --ca "$WORK/root.crt"
+    logged "$WORK/up.log" "A11e stop" compose_caddy stop doorward
+    driver upload-down --port "$HTTPS_PORT" --ca "$WORK/root.crt"
+    logged "$WORK/up.log" "A11e start" compose_caddy start doorward
+    wait_healthy "$GW_ID" 90 || die "A11e start: gateway healthy within 90 s: health is $(health_of "$GW_ID")"
+    driver wait-healthz --port "$HTTPS_PORT" --ca "$WORK/root.crt" --label A11e
+    driver upload-logs --caddy-cid "$CADDY_ID" --gw-cid "$GW_ID"
+    access_log_redacts
 
     # A12: recreate with a tight general limit; callers in separate containers.
     warnings_before="$(( $(count_logs "$GW_ID" "the client address is private") + $(count_logs "$GW_ID" "sent no X-Forwarded-For") ))"

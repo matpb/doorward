@@ -1,12 +1,12 @@
 //! Helpers for the tests that run the real `doorward` binary and read its settings.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use doorward::Config;
@@ -17,16 +17,21 @@ use tempfile::TempDir;
 pub const DEADLINE: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
 
-/// Every port handed out by this test process, so that no port is handed out twice.
-static HANDED: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+/// Ports below the range from which systems pick ports for outgoing connections and port 0.
+const FIRST_PORT: u32 = 20_000;
+const PORTS: u32 = 12_000;
 
-/// A port that was free a moment ago: bound on loopback, then released. Never repeated.
+/// How many ports this test process has tried, so that no port is handed out twice.
+static TRIED: AtomicU32 = AtomicU32::new(0);
+
+/// A free loopback port that no other socket is given by chance before the binary binds it.
 pub fn free_port() -> u16 {
+    let start = std::process::id().wrapping_mul(97) % PORTS;
     loop {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a free port");
-        let port = listener.local_addr().expect("local address").port();
-        drop(listener);
-        if HANDED.lock().expect("port record").insert(port) {
+        let tried = TRIED.fetch_add(1, Ordering::Relaxed);
+        assert!(tried < PORTS, "no free port left for the tests");
+        let port = u16::try_from(FIRST_PORT + (start + tried) % PORTS).expect("a port");
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
             return port;
         }
     }

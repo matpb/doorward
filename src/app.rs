@@ -8,7 +8,7 @@ use axum::http::header::X_CONTENT_TYPE_OPTIONS;
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::json;
@@ -30,6 +30,8 @@ use crate::oauth;
 use crate::proxy::budget::Budget;
 use crate::proxy::combined;
 use crate::proxy::links::Links;
+use crate::proxy::tickets::Tickets;
+use crate::proxy::uploads;
 use crate::rate;
 use crate::report;
 use crate::web;
@@ -93,6 +95,8 @@ pub struct AppState {
     pub links: Arc<Links>,
     /// One tools/list at a time per user on the combined endpoint.
     pub turns: Arc<combined::Turns>,
+    /// The upload tickets, in memory only.
+    pub tickets: Arc<Tickets>,
 }
 
 /// Validates the config, opens the database and returns the gateway.
@@ -135,6 +139,7 @@ pub(crate) async fn assemble(
         limiter,
         links: Arc::new(Links::with_budget(budget)),
         turns: Arc::new(combined::Turns::default()),
+        tickets: Arc::default(),
     };
     spawn_sweeps(&state);
     Ok(Gateway {
@@ -227,6 +232,7 @@ fn routes(state: AppState) -> Router {
                 .post(oauth::guard::server_path)
                 .delete(oauth::guard::server_path),
         )
+        .route("/{slug}/uploads/{ticket}/{token}", any(uploads::upload))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             oauth::origin::guard,
@@ -258,12 +264,14 @@ fn spawn_sweeps(state: &AppState) {
     let block_seconds = to_i64(state.config.limits.block_minutes).saturating_mul(60);
     let activity_seconds = to_i64(state.config.limits.activity_days).saturating_mul(86_400);
     let limiter = Arc::clone(&state.limiter);
+    let tickets = Arc::clone(&state.tickets);
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(SWEEP_EVERY);
         loop {
             ticker.tick().await;
             limiter.sweep(web::limit::now_nanos(clock.as_ref()));
             let now = clock.now().unix_timestamp();
+            tickets.sweep(now);
             let swept = db
                 .call(move |conn| {
                     sweep_in(conn, now, replay_seconds, block_seconds, activity_seconds)
@@ -290,13 +298,19 @@ fn sweep_in(
     tx.commit()
 }
 
+/// The longest a server may take nothing of what is sent to it before the connection is closed.
+#[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+const TCP_USER_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// No redirects, no cookies, no proxy from the environment, and a 5 second connect timeout.
 fn http_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
-        .no_proxy()
-        .build()
+        .no_proxy();
+    #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+    let builder = builder.tcp_user_timeout(TCP_USER_TIMEOUT);
+    builder.build()
 }
 
 /// Loads the key in one immediate transaction and records its id when none was stored.
@@ -454,5 +468,50 @@ async fn root(State(state): State<AppState>, viewer: web::Viewer) -> Response {
         Ok(true) => web::redirect("/login"),
         Ok(false) => web::redirect("/setup"),
         Err(err) => web::internal_error("owner check", &err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oauth::guard::Caller;
+    use crate::proxy::tests::fixture;
+    use crate::proxy::tickets::Ticket;
+    use crate::proxy::upstream::Target;
+
+    #[tokio::test]
+    async fn the_housekeeping_run_removes_expired_upload_tickets() {
+        let fixture = fixture().await;
+        let caller = Caller {
+            user_id: 1,
+            user_email: "bob@example.com".to_owned(),
+            family_id: 1,
+            server_id: Some(fixture.server_id),
+            client_name: "client".to_owned(),
+            token_hash: "hash".to_owned(),
+            admitted: 0,
+            values_version: 0,
+        };
+        let target = Target {
+            server_id: fixture.server_id,
+            slug: "demo".to_owned(),
+            url: "http://127.0.0.1:9/mcp".to_owned(),
+            upload_path: "/upload".to_owned(),
+            secret: None,
+        };
+        let tickets = &fixture.state.tickets;
+        // Made at second 0, so expired by any clock of today; found again only while still held.
+        let text = tickets
+            .mint(Ticket::new(Arc::new(caller), &target, "echo"), 0)
+            .expect("room");
+        assert!(tickets.find(&text, "demo", 0).is_some());
+        spawn_sweeps(&fixture.state);
+        for _ in 0..250 {
+            if tickets.find(&text, "demo", 0).is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the expired ticket was not removed");
     }
 }

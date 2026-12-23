@@ -659,8 +659,8 @@ pub fn assert_no_upload_headers(up: &UploadServer, what: &str) {
     }
 }
 
-/// Asserts the headers of an upstream upload: the length, the type, the secret and the gateway's
-/// User-Agent, and nothing else but the Host and an HTTP client's `Accept: */*`.
+/// Asserts the headers of an upstream upload: the length, the type, the secret, the gateway's
+/// User-Agent and caller value, and nothing else but the Host and an HTTP client's `Accept: */*`.
 pub fn assert_upload_headers(upload: &Upload, slug: &str, length: usize) {
     let allowed = [
         "host",
@@ -669,6 +669,7 @@ pub fn assert_upload_headers(upload: &Upload, slug: &str, length: usize) {
         "user-agent",
         "accept",
         SECRET_HEADER,
+        CALLER_HEADER,
     ];
     for (name, value) in &upload.headers {
         assert!(
@@ -676,6 +677,11 @@ pub fn assert_upload_headers(upload: &Upload, slug: &str, length: usize) {
             "the upload must not carry the header {name}: {value}"
         );
     }
+    assert_eq!(
+        upload.header_all(CALLER_HEADER).len(),
+        1,
+        "the upload must carry one caller value"
+    );
     assert_eq!(
         upload.header_all("content-length"),
         [length.to_string().as_str()],

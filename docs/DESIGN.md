@@ -27,6 +27,11 @@ holds an upstream secret, parses a request body for a decision, or issues a cred
 | `proxy::catalog` (core) | each server's cached tool list |
 | `proxy` | per-server pass-through, built on `oauth::guard`, `mcp`, `policy`, `proxy::catalog`, `proxy::upstream` |
 | `proxy::combined` | the combined endpoint, same building blocks |
+| `proxy::tickets` (core) | the upload tickets, in memory as hashes: mint, find, one start each, caps and expiry |
+| `proxy::uploads` (core) | the upload route: its checks, the ticket's use and the request to the server |
+| `proxy::upload_admission` (core) | whether a ticket's caller may still upload: the access check of a call, the rules and switches, and the server as the ticket holds it |
+| `proxy::upload_body` | streams the client's body to the server and holds back its last piece |
+| `proxy::upload_answer` | the gateway's texts, what of the server's answer is relayed, and what the upload's row says |
 | `vault` (core) | the data key of stored header values: the wrap and value envelopes (`vault`) and the life of the key through sign-in, consent, code exchange, refresh, password change, reset and the sweep (`vault::keys`) |
 | `custom_headers` (core) | a server's declared custom headers and switches: name and value rules, storage, and what one request carries upstream |
 | `mail` | sends through the provider named by the stored `mail.provider` setting: SMTP, Resend or Mailgun |
@@ -48,6 +53,7 @@ characters, never a reserved word. Reserved first segments: `-`, `.well-known`, 
 |---|---|
 | `/{slug}` | one upstream, pass-through. Deeper paths are 404 and never forwarded; the query string is dropped |
 | `/mcp` | combined endpoint |
+| `/{slug}/uploads/{ticket}/{token}` | `PUT` of one file, on a server whose uploads are on. The ticket is the permission; no token or cookie is read |
 | `/.well-known/oauth-protected-resource/{slug}` and `/mcp` | RFC 9728 metadata, answered for every syntactically valid slug |
 | `/.well-known/oauth-authorization-server` | RFC 8414 metadata |
 | `/oauth/authorize`, `/oauth/consent`, `/oauth/token`, `/oauth/register` | authorization server |
@@ -206,6 +212,35 @@ still resolved by exact lookup in the merged map. Names over the client-safe len
 omitted and logged. A tool the caller switched off is absent from the merged list, takes no room in the size budget and is not reported as left out; a call to it gets the switched-off answer of step 5 on both generations. A failing upstream is left out and logged; the others still answer.
 Requests initiated by an upstream are not relayed, and an `input_required` result becomes
 a tool error. A call is retried only after an explicit session 404.
+
+## Uploads (statements 106 to 114)
+
+A server with an upload path gets three `Doorward-Upload-*` headers on each allowed
+`tools/call`: an address holding a new ticket, its lifetime and a value that names the caller
+to the server only. The upload to the server carries that value again, and no other request
+carries any of the three. Their names start `doorward-upload-`: the forms refuse such a name for
+a declared or secret header, and `proxy::upstream` removes one that is stored anyway, before it
+adds its own. Other `Doorward-` names stay free, since servers used them before.
+
+A `PUT` to the address is checked in this order: path, method, address limit, shape and
+ticket, length, then `admission` (the access check of a call, the rules and switches, and the
+server's slug, address and upload path as the ticket holds them). Starting the upload uses the
+ticket up under one lock. The body goes to the origin of the server's address as it arrives;
+the piece that completes the declared length goes only after `admission` ran again, so a
+server never receives a whole file from a caller who lost access. `admission` runs a third
+time before the server's answer is relayed. A 2xx counts only when the last piece was released:
+the body is stopped before that is read. Each used-up ticket writes one `upload` row.
+
+Running uploads are counted per user and server, so a server that hangs holds back only its own.
+The body's deadline is kept by the code that waits for the client. A server that stops reading
+leaves that code unpolled, so it gets 502 and not 408: from a second timer, one second after the
+deadline, or after about 30 seconds in which it took nothing, when the connection's TCP user
+timeout closes it. The upload's slot is freed at the answer, while the connection to a stalled
+server may take up to about 30 seconds more to close. A refused or stopped body is read once, by
+the outermost layer (`web::drain`), whose limit for a `PUT` on an upload address is
+`limits.upload_bytes`; other methods keep `limits.body_bytes`.
+
+Tickets live in the memory of the process: a restart forgets them all.
 
 ## Policy (S32)
 

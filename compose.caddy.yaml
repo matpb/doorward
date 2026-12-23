@@ -9,9 +9,10 @@ services:
       # Same number on both sides: Caddy listens on the port named in DOORWARD_PUBLIC_URL.
       - "${HTTPS_PORT:-443}:${HTTPS_PORT:-443}"
     environment:
-      # Only these two values reach Caddy; the rest of .env stays out.
+      # Only these three values reach Caddy; the rest of .env stays out.
       DOORWARD_PUBLIC_URL: ${DOORWARD_PUBLIC_URL:?set DOORWARD_PUBLIC_URL in .env}
       DOORWARD_LIMITS_BODY_BYTES: ${DOORWARD_LIMITS_BODY_BYTES:-1048576}
+      DOORWARD_LIMITS_UPLOAD_BYTES: ${DOORWARD_LIMITS_UPLOAD_BYTES:-26214400}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

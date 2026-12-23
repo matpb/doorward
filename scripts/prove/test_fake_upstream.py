@@ -3,6 +3,7 @@
 Standard library only. Run from the repository root: python3 -I scripts/prove/test_fake_upstream.py
 """
 
+import hashlib
 import http.client
 import http.server
 import importlib.util
@@ -215,6 +216,45 @@ def with_option_checks(conn, secret):
     expect((status, answer), (202, b""), "a notification without the headers")
 
 
+UPLOAD_URL = "https://doorward.example.com/proof/uploads/dw_up_example"
+CALLER = "caller-value-one"
+CALLER_HEADER = "Doorward-Upload-Caller"
+FILE_BYTES = b"file-bytes"
+
+
+def put(conn, path, headers):
+    """One PUT of the file: the status and the answer's bytes."""
+    conn.request("PUT", path, body=FILE_BYTES, headers=headers)
+    response = conn.getresponse()
+    return response.status, response.read()
+
+
+def upload_checks(conn, secret):
+    """echo hands out a one-time upload link, and PUT takes one file from the caller it was made for."""
+    headers = {SESSION_HEADER: open_session(conn, secret)}
+    ask = {"name": "echo", "arguments": {"link": True}}
+    status, answer = call(conn, secret, rpc(2, "tools/call", ask), headers)
+    refused = {"content": [{"type": "text", "text": "no upload link"}], "isError": True}
+    expect((status, answer), (200, {"jsonrpc": "2.0", "id": 2, "result": refused}), "a link without the upload headers")
+    offered = {**headers, "Doorward-Upload-Url": UPLOAD_URL, CALLER_HEADER: CALLER}
+    status, answer = call(conn, secret, rpc(3, "tools/call", ask), offered)
+    expect(status, 200, "the call for a link")
+    link = answer["result"]["content"][0]["text"]
+    need(link.startswith(UPLOAD_URL + "/"), f"the link is {link!r}")
+    token = link[len(UPLOAD_URL) + 1:]
+    need(len(token) == 32 and all(c in "0123456789abcdef" for c in token), f"the token is {token!r}")
+    path = f"/upload/{token}"
+    good = {SECRET_HEADER: secret, CALLER_HEADER: CALLER}
+    expect(put(conn, path, {CALLER_HEADER: CALLER}), (401, b""), "an upload without the secret")
+    expect(put(conn, path, {SECRET_HEADER: secret}), (403, b""), "an upload without a caller value")
+    expect(put(conn, path, {**good, CALLER_HEADER: "another"}), (403, b""), "an upload by another caller")
+    status, data = put(conn, path, good)
+    took = {"bytes": len(FILE_BYTES), "sha256": hashlib.sha256(FILE_BYTES).hexdigest()}
+    expect((status, json.loads(data or b"null")), (200, took), "the upload")
+    expect(put(conn, path, good), (404, b""), "a second upload on one token")
+    expect(put(conn, "/upload/unknown", good), (404, b""), "an unknown token")
+
+
 def run_check(secret, names, check):
     """Serves the module with the user headers named as `names` (None: variable unset) and runs `check` on one connection."""
     if names is None:
@@ -260,6 +300,7 @@ def main():
             run_refused(port, secret, label, method, body, refused_status)
         run_check(secret, None, without_option_checks)
         run_check(secret, OPTION_NAMES, with_option_checks)
+        run_check(secret, None, upload_checks)
         names_from_arguments_and_environment(secret)
     except Fail as failure:
         print(f"FAKE UPSTREAM FAIL: {failure}")

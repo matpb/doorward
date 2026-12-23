@@ -284,6 +284,7 @@ fn target_at(fx: &Fixture, url: &str) -> Target {
         server_id: fx.server_id,
         slug: "demo".to_owned(),
         url: url.to_owned(),
+        upload_path: String::new(),
         secret: None,
     }
 }
@@ -305,6 +306,7 @@ fn echo(arguments: Option<&RawValue>) -> Ask<'_> {
         name: "echo",
         arguments,
         progress_token: None,
+        upload: None,
     }
 }
 
@@ -756,6 +758,7 @@ async fn a_progress_token_that_is_an_object_is_not_sent() {
             name: "echo",
             arguments: None,
             progress_token: Some(&object),
+            upload: None,
         },
     )
     .await
@@ -769,6 +772,7 @@ async fn a_progress_token_that_is_an_object_is_not_sent() {
             name: "echo",
             arguments: None,
             progress_token: Some(&integer),
+            upload: None,
         },
     )
     .await
@@ -1532,6 +1536,7 @@ async fn a_stateless_request_carries_the_version_capabilities_and_client_info() 
             name: "echo",
             arguments: None,
             progress_token: Some(&token),
+            upload: None,
         },
     )
     .await

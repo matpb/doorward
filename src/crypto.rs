@@ -201,15 +201,19 @@ impl Keys {
             CsrfBinding::Session(value) => ("session", value),
             CsrfBinding::Anonymous(value) => ("anon", value),
         };
-        // HMAC zero-pads a short key to the block size, so this equals HMAC under the 32 byte key.
-        let mut key_block = Zeroizing::new([0u8; 64]);
-        key_block[..32].copy_from_slice(&self.csrf[..]);
-        let mut mac = Hmac::<Sha256>::new(&(*key_block).into());
-        mac.update(label.as_bytes());
-        mac.update(&[0]);
-        mac.update(value.as_bytes());
-        URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+        let message = Zeroizing::new([label.as_bytes(), &[0], value.as_bytes()].concat());
+        keyed_id(&self.csrf, &message)
     }
+}
+
+/// Base64url HMAC-SHA256 of `message` under `key`: 43 characters.
+pub fn keyed_id(key: &[u8; 32], message: &[u8]) -> String {
+    // HMAC zero-pads a short key to the block size, so this equals HMAC under the 32 byte key.
+    let mut key_block = Zeroizing::new([0u8; 64]);
+    key_block[..32].copy_from_slice(key);
+    let mut mac = Hmac::<Sha256>::new(&(*key_block).into());
+    mac.update(message);
+    URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
 }
 
 /// `prefix` followed by 43 base64url characters (32 bytes from the operating system).

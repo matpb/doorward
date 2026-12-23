@@ -164,6 +164,7 @@ async fn post(
         body: Bytes::from(body.to_string()),
         with_secret: carry.secret,
         user_headers: carry.user_headers.to_vec(),
+        upload: None,
     };
     let response = match upstream::send(state, target, outgoing).await {
         Ok(response) => response,
@@ -344,6 +345,7 @@ pub(super) async fn close_session(
         body: Bytes::new(),
         with_secret,
         user_headers: Vec::new(),
+        upload: None,
     };
     let _closed = upstream::send(state, target, closing).await;
 }

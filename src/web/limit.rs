@@ -85,6 +85,16 @@ pub async fn pages_by_address(
     }
 }
 
+/// The answer of an address no page has, for a route outside the pages: their limit, their
+/// not-found page and their headers.
+pub fn unknown_path(state: &AppState, request: &Request) -> Response {
+    let response = match admit(state, request) {
+        Ok(()) => super::not_found(),
+        Err(wait) => page_limited(wait, accepts_html(request)),
+    };
+    super::headers::page_headers(state, response)
+}
+
 /// True when an `Accept` header of the request names text/html.
 fn accepts_html(request: &Request) -> bool {
     request

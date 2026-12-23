@@ -154,6 +154,8 @@ refresh_replay_seconds = 30
 body_bytes = 1048576
 body_read_seconds = 15 # at most 300; a body slower than this is answered 408 and the connection closed
 write_stall_seconds = 30 # at most 300; a connection whose writes make no progress this long is closed
+upload_bytes = 26214400 # largest uploaded file; 1 to 1073741824
+upload_seconds = 120 # time the body of an upload has to arrive; 1 to 600
 tools_list_bytes = 4194304
 answer_memory_bytes = 33554432 # held at once across all users; per user a quarter of it, or tools_list_bytes if that is more; at least tools_list_bytes; an unread answer keeps its place until the client takes it or the connection is closed for making no progress
 upstream_timeout_seconds = 300 # at most 86400 (one day)
@@ -268,11 +270,11 @@ The panel pages (`/admin` and every page under it) and the account pages (`/acco
 |---|---|---|
 | `GET /admin` | | `data-page="admin"`; while a server's lock-down is `open`, `div.notice[data-notice="error"][data-open-servers="N"]` above the counts, naming every open server by name, each name a link to `/admin/servers/{id}#lockdown-title`; `div.counts` with four links `a[data-count]` (`servers`, `users`, `invitations`, `rules`) each holding `[data-count-value]`: the servers, every account including the owner, the open invitations (not yet expired, as the invitations page lists them), and the rules; the noun is singular at one (`Server`, `User`, `Open invitation`, `Rule`), and a count with something to say holds one `span.count-state` after its noun: the servers' worst lock-down state (`N answers without the gateway`, `N not checked`, `Locked down`, `All locked down`), the disabled users (`N disabled`), the earliest expiry of the open invitations (`Expires` or `Next expires` and a `time[datetime]`), the rules (`N deny`, `N allow`); no such span otherwise; `section[data-latest-activity]` with a `table.list` of the five newest activity rows, each a `tr` carrying the attributes of an activity row, or `No activity yet.`, and a link `a[href="/admin/activity"]` |
 | `GET /admin/servers` | | `data-page="servers"`; a `table.list` whose rows are `tr[data-server-id][data-slug]`, with `td[data-tool-count]` and `td[data-user-count]` each holding its number and a `span.unit`; `div.empty` in place of the table when there are no servers |
-| `POST /admin/servers` | `name`, `slug`, `upstream_url`, `secret_header_name`, `secret_header_value`, `pass_resources`, `pass_prompts` (checkboxes, `on`) | `303 /admin/servers/{id}`. Bad or reserved or taken slug, or a non-HTTP(S) URL: `400` with `div.notice[data-notice="error"][role="alert"]` and the refused field marked `aria-invalid="true"` with its `p.field-error` |
+| `POST /admin/servers` | `name`, `slug`, `upstream_url`, `upload_path` (empty = uploads off), `secret_header_name`, `secret_header_value`, `pass_resources`, `pass_prompts` (checkboxes, `on`) | `303 /admin/servers/{id}`. Bad or reserved or taken slug, a non-HTTP(S) URL, an upload path other than `/` and plain segments (letters, digits, `.`, `_`, `~`, `-`; none empty, `.` or `..`; at most 128 characters), or a secret header name starting `doorward-upload-`: `400` with `div.notice[data-notice="error"][role="alert"]` and the refused field marked `aria-invalid="true"` with its `p.field-error` |
 | `GET /admin/servers/{id}` | | `data-page="server"`: settings (secret value never rendered); one `input[name="user_id"]` checkbox per user, `checked` when assigned; the cached tool list, one element per tool with `data-catalog-tool`; lock-down result in `data-lockdown="ok|open|unknown|nosecret"` on `<main>`, where `nosecret` replaces only a stored `ok` of a server with no stored secret header (its status reads `No secret header`); an `open` or `unknown` result of such a server stays as it is, and a server with a secret header is unchanged; while the result is `open` a `div.notice[data-lockdown-alert]` under the head; a link `a[data-link="activity"]` reading Activity, `href` `/admin/activity?server={id}`; the Lock-down part holds `#lockdown-title`, and while the server has no secret header and declares at least one custom header, whatever its result, one `p[data-direct-warning]` in it, reading `Without a secret header, anyone who reaches the upstream directly bypasses the gateway's rules and its activity log. Add a secret header the server checks, or restrict its network.` with the link `a[href="#secret-name"]` `Go to secret header`; the Custom headers part (`#headers-title`, between Settings and Tools) reads `Custom headers {n} of 8` and holds a row `tr[data-header="{lower-cased name}"][data-required="yes|no"][data-stored="{count of users with a value}"]` per declared header, with a `Required` box `input[name="required_{id}"]` (`checked` when required), a column `Stored by` reading `N of M users` (M the users assigned) or `span.muted` reading `Storing is off` while the store switch is off, its `Required` box labelled `Required` in both states (the tick carries the state; no cell of the table reads `Optional`), and a Remove link `a[href$="/remove"]` to `.../headers/{id}/remove`; the table is in `form[action$="/header-switches"]`, which also holds the switches (`input[name="pass_headers"]`, `input[name="store_headers"]`, `checked` when on, in `div[data-switches]` with a hint each capped at 60 characters of measure), `listed_{id}` hidden fields and the button `Save headers`; with both switches off while a header is required, one `p[data-no-source]` directly after the fieldset `Where the credentials come from` reads `No source is on. {name} is required, so nothing is sent to this server.` (`No source is on. {N} headers are required, so nothing is sent to this server.` for two or more); with no header the switches form is absent and the part holds `No custom headers.`; the add form (`input#header-name`, `input[name="required"]`, its `form.flow[action$="/headers"]` starting 64 px, `--s8`, below the switches form, the nearest token above 56 px) follows, and at 8 headers it is replaced by `p[data-headers-full]` reading `This server has 8 of 8 headers. Remove one to add another.`. |
 | `POST /admin/servers/{id}/users` | `user_id` (repeated) | replaces the server's assignments; a removed user's token families for this server are revoked, combined endpoint families stay valid and lose the server's tools; the removed user's tool switches for this server are deleted, so a server assigned again starts with every tool on; `303` |
 | `POST /admin/servers/{id}` | same as create | `303`. A changed `upstream_url` clears the stored secret unless a new `secret_header_value` is sent in the same post. A new secret header name equal, ignoring case, to a declared header of the server: `400` with the notice and the secret header field marked as a bad name |
-| `POST /admin/servers/{id}/headers` | `name`, `required` (`1` when ticked) | declares a custom header; `303` to `/admin/servers/{id}?done=header-added&header={header id}#headers-title`. A name that is not a valid header name, or is refused (the secret header's name, `Cookie`, `User-Agent`, `Origin`, `Referer`, `Last-Event-ID`, `Forwarded`, `Via`, `X-Real-IP`, `X-Forwarded-*`, `Mcp-*`, `Proxy-*`), `400` with the server page again: `div.notice[data-notice="error"][role="alert"]` reading `The header was not added.`, then the reason (the name in a `code` element), then the link `Go to the header name field`, and the name sent back in `input#header-name`. The inline error `p.field-error#header-name-error` holds exactly one element, a `span` with the reason, beside its mark. A name equal to a declared one ignoring case: `400`. A ninth header: `400`. Each name is at most 64 characters. Up to 8 headers per server |
+| `POST /admin/servers/{id}/headers` | `name`, `required` (`1` when ticked) | declares a custom header; `303` to `/admin/servers/{id}?done=header-added&header={header id}#headers-title`. A name that is not a valid header name, or is refused (the secret header's name, `Cookie`, `User-Agent`, `Origin`, `Referer`, `Last-Event-ID`, `Forwarded`, `Via`, `X-Real-IP`, `X-Forwarded-*`, `Mcp-*`, `Proxy-*`, `Doorward-Upload-*`), `400` with the server page again: `div.notice[data-notice="error"][role="alert"]` reading `The header was not added.`, then the reason (the name in a `code` element), then the link `Go to the header name field`, and the name sent back in `input#header-name`. The inline error `p.field-error#header-name-error` holds exactly one element, a `span` with the reason, beside its mark. A name equal to a declared one ignoring case: `400`. A ninth header: `400`. Each name is at most 64 characters. Up to 8 headers per server |
 | `GET /admin/servers/{id}/headers/{header_id}/remove` | | admin only; `200` `data-page="remove-header"`, the card of the removal: `h1` `Remove {name}?` as the word `Remove` and then `span.title-line`, a block, so `Remove` stands alone on the first line; the line holds `span.title-name` (inline, in the mono face at 30 px, 26 px under 640 px wide, breaking after its hyphens first, and a segment longer than the line broken so that it fits) followed by U+2060 and the sans `?`, so the question mark never starts a line; the accessible text is still `Remove {name}?`; `p.lede[data-stored-by]` reading `No user stored a credential for it on {server}.`, or `N of M users stored a credential for it on {server}.` (`user` when M is one) with `That credential is deleted and cannot be recovered.` (one) or `Those credentials are deleted and cannot be recovered.` (more), N the users with a stored value and M the assigned ones; a form without an action holding the csrf field and `button[data-kind="danger"]` `Remove header`; `a.button[data-kind="secondary"]` `Keep header` to `/admin/servers/{id}#headers-title`. A header id that is not one of this server's: `404` |
 | `POST /admin/servers/{id}/headers/{header_id}/remove` | | removes the declared header; `303` to `/admin/servers/{id}?done=header-removed&name={name}#headers-title`. A header id that is not one of this server's: `404`, nothing changes |
 | `POST /admin/servers/{id}/header-switches` | `pass_headers`, `store_headers` (`1` when on), `listed_{header id}` (`1`, one per row of the table), `required_{header id}` (`1` when ticked) | saves the two switches of the server and the Required flag of each listed header: a header whose `listed_` field arrives takes its `required_` state (absent means not required), and a header without `listed_` keeps its flag, so a post with no `listed_` field changes no flag. Each flag that changes writes one `admin_change` row, `header {name} made required` or `header {name} made optional`. `303` to `/admin/servers/{id}?done=headers-saved` with one `required={header id}` per header the save made required, and `#headers-title` |
@@ -327,7 +329,7 @@ hour.`, and later refused calls write no row. The answer to the client does not 
 rows are never limited. A refused call of a switched-off tool is a `deny` row of the same cap, with the detail `switched off`.
 
 Activity kinds: `tool_call`, `login`, `login_failed`, `invitation`, `reset`, `admin_change`,
-`client_connected`, `client_disconnected`, `redirect_blocked`, `mail_failed`,
+`client_connected`, `client_disconnected`, `upload` (one per upload that used up its ticket or was refused because access was lost; labelled `Upload`, `Upload refused` or `Upload failed`; in the event filter `other`; `data-decision` is `allow`, `data-outcome` is `ok`, `error`, `refused` or `unavailable`, and the detail is `{declared size} bytes`, then `, ` and one fixed phrase when it failed; it never holds a ticket, a token or an address, and is not a tool call), `redirect_blocked`, `mail_failed`,
 `tool_appeared`, `owner_created` (setup made the owner), `unlock` (`doorward unlock`, detail
 `from the command line`), `password_change` (a signed-in user changed the password; a reset
 by link stays `reset`) and `values_dropped` (a password change that could not open the old data
@@ -707,14 +709,73 @@ Answers that both endpoints share:
 | Upstream unreachable, timed out, answered 401 or 403, redirected, or sent an unexpected content type | `502`, JSON-RPC `-32000` with message `Upstream {slug} is unavailable` |
 | A declared header sent twice, or with an empty, over-long or non-visible value, while its server passes it through | `400`, JSON-RPC `-32600`, `Invalid request`, upstream not contacted. On `/mcp` this refuses the whole request, for any server the caller is assigned to |
 | A required declared header with no value for the caller, a connection whose key cannot open while a value is held or needed, or a held value that does not open (`/{slug}`) | Never `401` or `403`; nothing is sent upstream. The text is `{server name} needs the header {header} from this app`, or, while the store switch is on, `{server name} needs your credentials. Add them at {public_url}/account`, or `Reconnect this app to use {server name}`, or `Your stored credentials for {server name} cannot be opened. Store them again at {public_url}/account`. The gateway answers by method whatever `Mcp-Session-Id` the request carries (none, a `dw-wait-` id, or a recorded one, which is left alone), with `Cache-Control: no-store`: `initialize` is `200` with the negotiated `protocolVersion`, `capabilities` `{"tools":{"listChanged":false}}`, `serverInfo` naming the server and `instructions` holding the text, and the response header `Mcp-Session-Id: dw-wait-{32 hex}`, an id that is recorded nowhere; stateless `server/discover` is `200` with a JSON-RPC `-32601` "Method not found" (id echoed), so a client that probes with it falls back to `initialize` and gets a `dw-wait-` session; stateless `tools/list` and `tools/call` keep the gateway-made answers below; notifications are `202`; `ping` is an empty result; `tools/list` is the stored catalog filtered by the caller's rules and switches; `tools/call` is `200` with `{"content":[{"type":"text","text":{text}}],"isError":true}` (plus `resultType` `complete` on the stateless generation) and one `deny`/`refused` activity row with detail `credentials missing` (missing or unopenable) or `reconnect needed`, except that a tool the rules deny or the catalog lacks is answered as an unknown tool with its usual row, and a tool the caller switched off is answered with the switched-off tool error and its row (detail `switched off`); any other request is `200` with a JSON-RPC `-32000` error holding the text. `GET` is `405`; `DELETE` is `204`, forgetting a recorded session. A `dw-wait-` id is a placeholder session that the gateway ends itself for its whole life: for a request whose session id is exactly `dw-wait-` and 32 lower-case hex digits (session generation only), the caller's own token identifies the caller and nothing is recorded. When the caller is no longer withheld, `initialize`, notifications and `ping` are answered by the gateway (no `instructions`), `tools/list` is the server's list for the caller as the combined endpoint builds one server's list (through the caller's link, with plain names), `tools/call` is relayed as the combined endpoint relays a call to one server (same assignment, rule, switch and catalog checks, same limits, normal `allow` rows) and answered in the combined shape, any other request is `-32601` at `200`, `GET` is `405` and `DELETE` is `204`. A placeholder session serves tools only: `resources/*` and `prompts/*` are `-32601` even with the switches on, there is no `GET` stream, and notifications are answered `202` and dropped. A `tools/call` carrying `params.task` is `-32601` as on a recorded session, an error naming a server names the server's slug (`Upstream demo is unavailable`, never `mcp`), and `tools/list` is re-checked for access after the fetch, so a caller unassigned meanwhile gets the access-lost answer instead of the list. A rule-denied or unlisted tool on `/{slug}` keeps its `-32602` unknown-tool answer. Any other unrecorded id is `404`. On `/mcp` the withheld server's stored tools are listed under the caller's rules and switches with the combined names (no log line), and a call to one is a `200` tool error with the same text and row, or with the switched-off text and row for a tool the caller switched off |
-| Deeper path `/{slug}/...` | `404` |
+| Deeper path `/{slug}/...`, other than the upload address below | `404` |
 
 Headers sent upstream: `Content-Type`, `Accept`, `MCP-Protocol-Version`, `Mcp-Session-Id`
 (a recorded one only), `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`, the gateway's own
-`User-Agent`, and the server's secret header. Nothing else from the client is forwarded.
+`User-Agent`, the server's secret header, and on a `tools/call` to a server with uploads on the
+three upload headers below. Nothing else from the client is forwarded.
 Responses to the client carry `X-Content-Type-Options: nosniff` and
 `Content-Security-Policy: sandbox`; of the upstream's headers only `Content-Type` and
 `Mcp-Session-Id` pass.
+
+## Uploads
+
+On every allowed `tools/call`, on `/{slug}` and `/mcp`, to a server with an upload path, the
+request upstream also carries:
+
+| Header | Value |
+|---|---|
+| `Doorward-Upload-Url` | `{public_url}/{slug}/uploads/{ticket}`, the ticket `dw_up_` and 43 base64url characters |
+| `Doorward-Upload-Expires` | `600` |
+| `Doorward-Upload-Caller` | 43 base64url characters, the same for one user on one server until a restart |
+
+No other request carries a `Doorward-Upload-` header, but for the caller value on the `PUT`
+below. A client's header of such a name never reaches the server, a declared or secret header
+cannot be given one, and one written into the database by hand is left out of what is sent.
+Other names starting `Doorward-` are ordinary names. When the ticket table is full the call goes
+without the three.
+
+`PUT /{slug}/uploads/{ticket}/{token}` sends one file. The token is the server's, 16 to 128 of
+`A-Z a-z 0-9 - _`. The gateway sends `PUT {origin of the server's address}{upload path}/{token}`
+with `Content-Length`, `Content-Type: application/octet-stream`, the secret header, its own
+`User-Agent` and `Doorward-Upload-Caller` with the value of the call that made the link, and
+nothing from the client. A redirect is not followed. Every answer of the
+route, but for the `Origin` `403` and the address-limit `429` below, carries
+`Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: sandbox`, and the gateway's own texts are `text/plain`. A path that is
+not of the route's shape (a trailing slash, an extra segment, no token) is not on the route and
+gets the ordinary `404` page.
+
+| Case, in the order checked | Answer |
+|---|---|
+| `Origin` not allowed | `403`, as on the MCP paths |
+| A first segment that is not a server path, or is reserved | the answer of any unknown page |
+| A method other than `PUT` | `405`, `Allow: PUT`, no body |
+| Address over the general limit | `429` with `Retry-After` |
+| A ticket or token of another form, a `%`, a query, or a ticket that is unknown, used, expired or for another server | `404`, `This upload address is not valid or has already been used.` |
+| `Content-Encoding` | `400`; the ticket is kept |
+| No single exact `Content-Length` | `411`; the ticket is kept |
+| Length `0` | `400`; the ticket is kept |
+| Length over `upload_bytes` | `413`; the ticket is kept |
+| Access lost, the tool refused, or the server's path, address or upload path changed | the `404` above; the ticket is used up, one `upload` row `refused` |
+| The access check cannot be made before the upload starts | `503`, `Retry-After: 1`, `The upload could not be checked.`; the ticket is kept |
+| Two uploads of the user to this server already running | `429`, `Retry-After: 1`, `Too many uploads are running.`; the ticket is kept |
+| The client's body not complete within `upload_seconds` | `408`, `Connection: close`, `The upload took too long.` |
+| The server stopped reading: the body was still not taken one second after `upload_seconds`, or after about 30 seconds in which it took nothing | `502`, `The server did not take the upload.` |
+| The client's body ends early | `400`, `The upload ended early.` |
+| No answer, or none within `upstream_timeout_seconds` of the last byte | `502`, `The server did not answer. The file may have arrived.` when every byte was sent, else `The server did not take the upload.` |
+| The server answered `2xx` before every byte was sent | `502`, `The server did not take the upload.` |
+| Access lost once the upload started | the `404` above; one `upload` row `refused`, its detail `access was lost after the file was sent` when every byte was sent |
+| The access check cannot be made once the upload started | `503`, no `Retry-After` (the ticket is used up), `The upload could not be checked.`, followed by `The file may have arrived.` when every byte was sent |
+| The server answered `2xx` or `4xx` other than `401` and `407` | its status, and its body only when it is JSON or plain text of at most 64 KiB (an empty body without a type also passes) |
+| Any other status | `502`, with its body under the same rule |
+| The server's answer does not fit `answer_memory_bytes`, or the caller's share of it | `503`, no `Retry-After`, `The gateway could not hold the server's answer.`, followed by `The file may have arrived.` when every byte was sent; the row is `unavailable` |
+| An answer that cannot be relayed: another content type, over 64 KiB, or broken off | `502`, `The server's answer could not be used. The file may have arrived.` when every byte was sent, else `The server did not take the upload.` |
+
+A refused `PUT` whose declared length is at most `upload_bytes` is read and discarded, for at
+most two seconds, before the answer. Another method on an upload address is read like any other
+request, up to `body_bytes`. No other header of the server's answer passes.
 
 ## Health
 
@@ -744,7 +805,8 @@ in the activity log.
 ## Rate limits
 
 Every request is counted before its route runs, except `/healthz` from a loopback address with
-no `X-Forwarded-For` header (see Health). Classes and keys:
+no `X-Forwarded-For` header (see Health), a request refused for its `Origin`, and a method
+other than `PUT` on an upload address. Classes and keys:
 
 | Class | Key | Requests |
 |---|---|---|

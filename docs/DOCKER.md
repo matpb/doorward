@@ -47,7 +47,11 @@ changes. To update Caddy, change both the tag and the digest on the
 
 - The admin API is off (`admin off`), so nothing can change the running configuration.
 - Request bodies over `DOORWARD_LIMITS_BODY_BYTES` get `413` at Caddy, before the gateway sees
-  them. The default is `1048576` bytes, the same limit the gateway uses.
+  them. The default is `1048576` bytes, the same limit the gateway uses. Upload addresses
+  (`/{server path}/uploads/...`) have their own limit, `DOORWARD_LIMITS_UPLOAD_BYTES`.
+- Its log filters replace everything after `/uploads/` in a logged address, so no upload link
+  is written, whether or not you turn the access log on. The one exception, described in
+  `SECURITY.md`, is an address with both `uploads` and the ticket prefix percent-encoded by hand.
 - Streamed answers pass through unbuffered (`flush_interval -1`), so event streams are not held
   back.
 - For `/oauth/token` and `/oauth/register` only, an error with status 502 to 504, such as an
@@ -60,7 +64,10 @@ changes. To update Caddy, change both the tag and the digest on the
   access log itself is off until you uncomment the `log` block of the site.
 
 With a proxy of your own in place of Caddy, give its access log the same rule: write no
-request headers, or only the ones you name.
+request headers, or only the ones you name. If a server takes file uploads, raise the proxy's
+body limit to `DOORWARD_LIMITS_UPLOAD_BYTES` for the addresses `/{server path}/uploads/...`
+only, and keep those addresses out of its access and error logs: an unused one lets anyone who
+reads it upload a file.
 
 ## Quick start without Caddy
 
@@ -106,6 +113,8 @@ message names the variable and never prints the value.
 | `DOORWARD_LIMITS_BODY_BYTES` | `1048576` | Largest request body in bytes. Caddy uses the same limit. |
 | `DOORWARD_LIMITS_BODY_READ_SECONDS` | `15` | Seconds a client has to send a request body. A slower body is answered with `408` and the connection is closed. At most `300`; a larger value refuses the start. |
 | `DOORWARD_LIMITS_WRITE_STALL_SECONDS` | `30` | Seconds a connection may make no progress on a write, such as a client that does not read its answer, before the gateway closes it. An answer the client has not read holds its memory until the client takes it or the connection is closed. At most `300`; a larger value refuses the start. |
+| `DOORWARD_LIMITS_UPLOAD_BYTES` | `26214400` | Largest file in bytes that one upload may hold. Caddy uses the same limit on upload addresses. From `1` to `1073741824`; another value refuses the start. |
+| `DOORWARD_LIMITS_UPLOAD_SECONDS` | `120` | Seconds the body of an upload has to arrive. A slower one is answered with `408` and the connection is closed. From `1` to `600`; another value refuses the start. |
 | `DOORWARD_LIMITS_TOOLS_LIST_BYTES` | `4194304` | Largest answer in bytes that a server may send in one piece: a tool list, any other JSON answer such as a tool result, or one event of a stream. A larger JSON answer from one server is refused with `502`, and a larger stream event ends that stream. On the combined endpoint, a server whose answer is too large, or whose tools would take the merged list over this size, is left out of the list instead, and the gateway logs which one. |
 | `DOORWARD_LIMITS_ANSWER_MEMORY_BYTES` | `33554432` | Bytes of server answers the gateway holds in memory at once, across all users. One user's requests together hold at most a quarter of it, or `DOORWARD_LIMITS_TOOLS_LIST_BYTES` when that is more. When either is used up, further answers get `503` with `Retry-After` until memory is released. Must be at least `DOORWARD_LIMITS_TOOLS_LIST_BYTES`. An answer that a client has not read keeps its place until the client takes it or the connection is closed for making no progress (see `DOORWARD_LIMITS_WRITE_STALL_SECONDS`). |
 | `DOORWARD_LIMITS_UPSTREAM_TIMEOUT_SECONDS` | `300` | Seconds an upstream server may stay silent before the call ends. At most `86400` (one day); a larger value refuses the start. |
@@ -226,6 +235,18 @@ migrates its database by itself at start.
 docker compose -f compose.caddy.yaml build
 docker compose -f compose.caddy.yaml up -d
 ```
+
+For the version that added file uploads:
+
+- Before you set an upload path on a server, update `Caddyfile` and `compose.caddy.yaml` too.
+  An old `Caddyfile` limits uploads to 1 MiB, and its access log, when turned on, keeps upload
+  addresses in full.
+- Custom header names starting with `doorward-upload-` are now reserved. A declared or secret
+  header of such a name is no longer sent.
+- The database gains one column with a default value, and an older binary ignores it.
+- Before going back to an older version, remove `DOORWARD_LIMITS_UPLOAD_BYTES` and
+  `DOORWARD_LIMITS_UPLOAD_SECONDS` (or `upload_bytes` and `upload_seconds` in the file): it
+  refuses a setting it does not know.
 
 ### Separate key file
 

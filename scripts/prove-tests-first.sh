@@ -7,7 +7,7 @@ RED_LIST=tests/expected-red.txt
 RED_RUNS=proof/red-runs
 RED_RUN_ALL=proof/red-run.txt
 REPLAY_ROOT=target/prove-tests-first
-STEM_RE='^s[0-9]{2}_[A-Za-z0-9_]+$'
+STEM_RE='^s[0-9]{2,3}_[A-Za-z0-9_]+$'
 # Smoke tests written in the commit that added the crate skeleton (src/lib.rs).
 SKELETON_STEMS="s01_install s29_restart"
 EXPORT=""
@@ -38,7 +38,7 @@ git rev-parse --verify --quiet HEAD >/dev/null || fail "no commit at HEAD"
 # Prints the test stems at HEAD (tests/sNN_*.rs), one per line, in name order.
 head_stems() {
     git ls-tree -r --name-only HEAD -- tests/ \
-        | sed -n 's#^tests/\(s[0-9][0-9]_[A-Za-z0-9_]*\)\.rs$#\1#p' \
+        | sed -n 's#^tests/\(s[0-9]\{2,3\}_[A-Za-z0-9_]*\)\.rs$#\1#p' \
         | LC_ALL=C sort
 }
 

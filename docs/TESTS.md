@@ -3396,8 +3396,8 @@ upload path is posted as `upload_path` by `add_server_with_upload_path` in `comm
 1. `a_file_put_on_the_address_from_a_server_endpoint_call_reaches_the_upload_path_byte_for_byte_in_both_protocol_generations`:
    on `/s`, for a session and a stateless client, the address is `{public_url}/s/uploads/dw_up_` and 43
    base64url characters with `Doorward-Upload-Expires: 600`; 100000 bytes reach `/upload/{token}`
-   unchanged with only the length, `application/octet-stream`, the secret and the gateway's User-Agent;
-   the JSON answer comes back with `nosniff`, `sandbox` and `no-store`.
+   unchanged with only the length, `application/octet-stream`, the secret, the gateway's User-Agent and
+   the caller value of the call; the JSON answer comes back with `nosniff`, `sandbox` and `no-store`.
 2. `a_file_put_on_the_address_from_a_combined_endpoint_call_reaches_the_upload_path_byte_for_byte_in_both_protocol_generations`:
    the same through `/mcp`; the address names `s`, never `mcp`.
 3. `the_server_form_saves_shows_and_clears_the_upload_path`: the server page's `upload_path` field shows
@@ -3405,12 +3405,13 @@ upload path is posted as `upload_path` by `add_server_with_upload_path` in `comm
 4. `the_server_form_accepts_a_path_of_plain_segments_and_refuses_every_other_upload_path`: paths up to 128
    characters of plain segments are saved; no leading slash, `.`, `..`, empty segments, a trailing slash,
    a percent sign, `?`, `#`, a backslash, a space and 129 characters answer 400 on create and update.
-5. `a_header_name_that_starts_with_doorward_is_refused_for_the_secret_and_for_declared_headers`.
+5. `a_header_name_that_starts_with_doorward_upload_is_refused_for_the_secret_and_for_declared_headers`.
 6. `with_uploads_off_a_call_carries_no_upload_header_and_the_upload_address_answers_404`.
 7. `a_token_refreshed_after_the_call_still_uploads`: the access token of the call has expired and been
    refreshed; the ticket still uploads.
 8. `the_upload_answer_keeps_a_2xx_or_4xx_status_and_turns_every_other_into_502`: a table of statuses and
-   content types, a body of 64 KiB and one a byte over, and no other upstream header passed on.
+   content types, a body of 64 KiB and one a byte over, a JSON body relayed under every status, and no
+   other upstream header passed on.
 9. `an_upload_writes_one_activity_row_of_kind_upload_with_the_tool_outcome_and_size`.
 10. `uploads_change_no_tool_call_count_on_the_dashboards_or_the_activity_page`: the overview's charts and
     the activity page under each tool-call filter read the same after a good, a failed and a refused upload.
@@ -3420,6 +3421,9 @@ upload path is posted as `upload_path` by `add_server_with_upload_path` in `comm
 12. `the_upload_caller_value_is_the_same_for_one_user_on_one_server_and_differs_for_another_user_or_server`:
     one value across calls, both protocol generations, connections, both endpoints and a refreshed token a
     day later; another one for another user and for another server; no plain form of the email or user id.
+13. `a_doorward_name_outside_doorward_upload_is_kept_and_goes_to_the_server_as_secret_or_declared_header`:
+    a server whose secret header is `Doorward-Secret` receives it on a handshake, a call and the upload,
+    and a declared `Doorward-Other` passes with the call.
 
 ## s109_upload_abuse.rs (statements 107 to 113)
 
@@ -3434,11 +3438,12 @@ well-formed ticket that was never made. Where nothing may be sent, the upstream 
 5. `a_ticket_is_refused_once_the_connection_is_revoked`, `..._the_user_is_disabled`,
    `..._the_password_is_changed`, `..._the_user_is_unassigned` and `..._a_stored_value_is_changed`: the one
    404 and one `upload` row with outcome `refused`.
-6. `a_ticket_is_refused_once_a_new_rule_denies_its_tool` and `..._its_tool_is_switched_off`.
+6. `a_ticket_is_refused_once_a_new_rule_denies_its_tool` and `..._its_tool_is_switched_off`, with the row.
 7. `a_ticket_is_refused_once_uploads_are_turned_off`, `..._the_upload_path_is_changed`,
-   `..._the_upstream_address_is_changed` and `..._the_slug_is_changed`.
+   `..._the_upstream_address_is_changed` and `..._the_slug_is_changed`, with the row.
 8. `access_removed_while_the_body_is_arriving_never_lets_the_upstream_receive_a_complete_body`.
-9. `access_removed_while_the_answer_is_awaited_keeps_the_answer_from_the_caller`.
+9. `access_removed_while_the_answer_is_awaited_keeps_the_answer_from_the_caller`: the row says the file
+   had been sent.
 10. `denied_switched_off_and_unlisted_calls_carry_nothing_upstream`.
 11. `no_request_but_an_allowed_tool_call_carries_an_upload_header`: handshakes, lists, the catalog refresh,
     the lock-down check, GET and DELETE, on both endpoints.
@@ -3448,9 +3453,11 @@ well-formed ticket that was never made. Where nothing may be sent, the upstream 
     raw request lines.
 14. `an_upload_address_under_a_reserved_first_segment_is_the_same_not_found_page_for_every_method`.
 15. `an_upload_without_a_plain_exact_length_in_bounds_is_refused_and_keeps_its_ticket`: 411, 400 and 413
-    keep the ticket; two length headers that disagree are refused; `limits.upload_bytes` moves the limit.
+    with their texts keep the ticket; two length headers that disagree are refused; `limits.upload_bytes`
+    moves the limit.
 16. `a_body_shorter_than_declared_never_completes_upstream`.
-17. `a_trickled_body_ends_at_the_upload_deadline_and_frees_its_slot`: `limits.upload_seconds` is 3.
+17. `a_trickled_body_ends_at_the_upload_deadline_and_frees_its_slot`: `limits.upload_seconds` is 3; each
+    is answered 408 with `Connection: close`.
 18. `a_third_running_upload_of_a_user_gets_429_and_keeps_its_ticket_while_another_user_uploads`.
 19. `a_redirect_401_500_html_cookie_oversize_or_missing_answer_of_the_upstream_is_contained`.
 20. `the_callers_credentials_and_header_values_never_go_upstream_with_the_upload`.
@@ -3459,3 +3466,54 @@ well-formed ticket that was never made. Where nothing may be sent, the upstream 
 22. `get_head_post_delete_and_options_do_not_use_up_a_ticket_and_send_no_cors_headers`: 405 with
     `Allow: PUT`, and 403 for a foreign Origin.
 23. `an_upload_to_a_stopped_upstream_answers_502_uses_up_the_ticket_and_writes_one_row`.
+24. `a_server_that_holds_two_uploads_does_not_block_the_same_users_upload_to_another`.
+
+## s109_upload_edges.rs (statements 106, 108 to 114)
+
+Upload cases that need more than the public surface: a database fault, a row written by hand, a
+restart, an upstream that answers early and the shipped Caddyfile.
+
+1. `a_database_fault_before_the_upload_answers_503_and_keeps_the_ticket`: with `Retry-After: 1`.
+2. `a_database_fault_during_the_upload_answers_503_and_never_completes_upstream`: one `upload` row
+   `unavailable`, no `Retry-After`.
+3. `a_token_of_16_to_128_characters_is_taken_and_one_of_15_or_129_keeps_the_ticket`: also a dot, a
+   tilde and a query.
+4. `a_refused_upload_is_answered_only_after_its_body_was_read`.
+5. `upload_addresses_count_against_the_address_limit`.
+6. `a_restart_forgets_every_ticket`: the real binary.
+7. `a_declared_upload_header_written_by_hand_never_reaches_the_upstream`: rows inserted into
+   `server_headers`, both endpoints; a `Doorward-Other` row passes as any declared header.
+8. `a_client_that_leaves_while_the_answer_is_awaited_still_gets_one_row`.
+9. `an_answer_sent_before_the_body_ended_is_relayed_and_the_body_is_never_completed`: the request to
+   the server is aborted, not left open.
+10. `the_upload_limits_have_their_defaults_and_bounds`.
+11. `the_caddyfile_redacts_upload_addresses_in_both_logs_and_limits_them_apart`.
+12. `a_failed_check_after_the_whole_file_went_answers_503_without_retry_after_and_says_so`.
+13. `a_2xx_sent_before_the_whole_file_went_to_the_server_is_a_502`: the request to the server is aborted.
+14. `an_early_answer_that_cannot_be_relayed_says_the_server_did_not_take_the_upload`.
+15. `an_answer_that_cannot_be_relayed_after_the_whole_file_says_the_file_may_have_arrived`: HTML, over
+    64 KiB, a 500, a redirect, 401, 407, a body with no type and an answer broken off; an empty 200 with
+    no type passes.
+16. `a_server_that_stops_reading_is_answered_502_after_the_deadline_and_never_408`.
+17. `a_refused_upload_whose_client_never_sends_the_rest_is_answered_in_under_3_seconds`: a declared
+    length below and above `limits.body_bytes`.
+18. `a_secret_header_stored_by_hand_under_an_upload_header_name_is_never_sent`: neither with a call nor
+    with the upload, whose caller value stays the gateway's.
+19. `a_server_that_stops_reading_long_before_the_deadline_is_recorded_as_stopped_reading`:
+    `limits.upload_seconds` is 45; the answer is 502 after about 30 seconds.
+20. `an_answer_the_memory_budget_refuses_is_a_503_of_the_gateway_without_retry_after`: after the whole
+    file and before it; the row is `unavailable`.
+21. `a_post_to_an_upload_address_with_a_body_over_body_bytes_is_not_waited_for`: a declared 2 MiB.
+
+## Upload unit tests
+
+- `proxy::tickets`: the ticket's shape and hash, lookup and expiry, one start per ticket under
+  concurrent calls, two running uploads per user and server, the slot freed on drop and on panic, a poisoned
+  lock, the index and running maps empty at the end, the per-user cap evicting only the user's
+  oldest, the full table, the caller value, and no secret in any `Debug` output.
+- `proxy::uploads`: the upstream address stays on the stored origin; only the exact path shape is
+  read.
+- `servers`: the upload path rule and the refusal of `doorward-upload-` header names.
+- `app`: the housekeeping run removes expired upload tickets.
+- `proxy`: with a full ticket table a tools/call, on `/{slug}` and on `/mcp`, is answered and goes
+  upstream without the upload headers.

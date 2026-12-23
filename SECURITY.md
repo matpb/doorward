@@ -68,6 +68,13 @@ These are the limits known at this release.
 - Anyone who knows an account's address can ask for five reset mails and so stop further reset
   mails for that account for up to a day. Each reset mail replaces the link sent before it, so
   only the newest link keeps working until it expires.
+- Whoever holds an unused upload link can upload one file with it until it expires, ten
+  minutes after it was made, without signing in. The link travels through the client's
+  conversation with the model, so anyone who can read that conversation can see it. It stops
+  working when the person loses access to the server or the tool.
+- The shipped Caddy redacts upload addresses from its logs. One case is left: an address whose
+  holder percent-encodes both the word `uploads` and the ticket prefix by hand is refused by the
+  gateway, and may be logged by Caddy.
 - The tables that hold sign-ins in progress and unused client registrations are bounded. When
   one fills, its oldest entries are dropped. A flood of requests from many addresses can
   therefore cancel sign-ins in progress and push out clients that have not finished a sign-in.

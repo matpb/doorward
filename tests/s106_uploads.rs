@@ -7,13 +7,14 @@ use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, URL_SAFE_NO_PAD};
 use common::admin::{self, ServerSpec};
 use common::client::{TestClient, Tokens, tokens};
-use common::headers::declare_header;
+use common::headers::{declare_header, set_switches, stateless_call};
 use common::mcp::McpClient;
 use common::uploads::{
-    Answer, BOB, Binary, DEFAULT_UPLOAD_BYTES, EXPIRES_HEADER, Minted, Progress, TICKET_PREFIX,
-    TOKEN, UPLOAD_PATH, UploadServer, assert_no_upload_headers, assert_upload_headers, mint, put,
-    resave, scene, upload_server,
+    Answer, BOB, Binary, CALLER_HEADER, DEFAULT_UPLOAD_BYTES, EXPIRES_HEADER, Minted, Progress,
+    TICKET_PREFIX, TOKEN, UPLOAD_PATH, UploadServer, assert_no_upload_headers,
+    assert_upload_headers, mint, put, resave, scene, upload_server,
 };
+use common::upstream::UpstreamOptions;
 use common::world::{SECRET_HEADER, World};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -84,6 +85,11 @@ async fn assert_byte_exact(up: &UploadServer, minted: &Minted) {
         uploads[0].body.len()
     );
     assert_upload_headers(&uploads[0], "s", body.len());
+    assert_eq!(
+        uploads[0].header_all(CALLER_HEADER),
+        [minted.caller.as_str()],
+        "the upload must carry the caller value of the call"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -256,7 +262,7 @@ async fn the_server_form_accepts_a_path_of_plain_segments_and_refuses_every_othe
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_header_name_that_starts_with_doorward_is_refused_for_the_secret_and_for_declared_headers()
+async fn a_header_name_that_starts_with_doorward_upload_is_refused_for_the_secret_and_for_declared_headers()
  {
     let sc = scene().await;
     sc.control().await;
@@ -268,7 +274,7 @@ async fn a_header_name_that_starts_with_doorward_is_refused_for_the_secret_and_f
         "Doorward-Upload-Url",
         "doorward-upload-expires",
         "Doorward-Upload-Caller",
-        "DOORWARD-X",
+        "DOORWARD-UPLOAD-X",
     ] {
         let page = declare_header(&w.owner, id, name, false).await;
         assert_eq!(page.status, 400, "declaring {name} must be refused");
@@ -310,6 +316,76 @@ async fn a_header_name_that_starts_with_doorward_is_refused_for_the_secret_and_f
     );
     assert_eq!(admin::server_id(&w.owner, "other").await, None);
     assert!(sc.up.uploads().is_empty(), "nothing may reach upstream");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_doorward_name_outside_doorward_upload_is_kept_and_goes_to_the_server_as_secret_or_declared_header()
+ {
+    let sc = scene().await;
+    let (name, value) = ("doorward-secret", "value-of-doorward-secret");
+    let up = UploadServer::start(UpstreamOptions {
+        require_header: Some((name.into(), value.into())),
+        ..UpstreamOptions::default()
+    })
+    .await;
+    let url = up.url();
+    let page = admin::add_server_with_upload_path(
+        &sc.w.owner,
+        &ServerSpec {
+            name: "d",
+            slug: "d",
+            upstream_url: &url,
+            secret: Some(("Doorward-Secret", value)),
+            pass_resources: false,
+            pass_prompts: false,
+        },
+        UPLOAD_PATH,
+    )
+    .await;
+    assert_eq!(page.status, 303, "Doorward-Secret must be accepted");
+    let id = admin::server_id(&sc.w.owner, "d").await.expect("server d");
+    let page = admin::refresh_tools(&sc.w.owner, &id).await;
+    assert_eq!(page.status, 303, "the tools of d must be fetched");
+    let page = declare_header(&sc.w.owner, &id, "Doorward-Other", false).await;
+    assert_eq!(page.status, 303, "Doorward-Other must be accepted");
+    let page = set_switches(&sc.w.owner, &id, true, false).await;
+    assert_eq!(page.status, 303, "passing headers must be saved");
+    sc.w.grant(BOB, &[sc.id.as_str(), id.as_str()]).await;
+    let tokens = sc.w.token(&sc.bob, "d").await;
+    up.clear();
+
+    let session = sc.w.session_mcp("d", &tokens);
+    assert_eq!(session.initialize().await.status, 200);
+    let client = sc.w.stateless_mcp("d", &tokens);
+    let reply = stateless_call(&client, "echo", &[("Doorward-Other", "passed-on")]).await;
+    assert_eq!(reply.text().as_deref(), Some("called: echo"));
+    let requests = up.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.rpc_method.as_deref() == Some("initialize")),
+        "the handshake must reach the server"
+    );
+    for request in &requests {
+        assert_eq!(
+            request.header_all(name),
+            [value],
+            "{:?} must carry the secret header",
+            request.rpc_method
+        );
+    }
+    let call = up.calls("echo").pop().expect("the call arrives");
+    assert_eq!(call.header_all("doorward-other"), ["passed-on"]);
+
+    let minted = mint(&up, &client, "echo", "echo").await;
+    assert_eq!(put(&minted.target(TOKEN), b"x").await.status, 200);
+    let uploads = up.uploads();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].header_all(name), [value]);
+    assert!(
+        uploads[0].header_all("doorward-other").is_empty(),
+        "no declared header goes with the upload"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -397,7 +473,7 @@ fn answer_cases(marker: &str) -> Vec<(String, Answer, u16, Relayed)> {
             format!("status {status}"),
             Answer::new(status, "application/json", json_body.clone()),
             502,
-            Relayed::Any,
+            Relayed::Body("application/json", json_body.clone().into_bytes()),
         ));
     }
     let largest = "y".repeat(65_536).into_bytes();

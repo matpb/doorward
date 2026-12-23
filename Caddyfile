@@ -6,8 +6,9 @@
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp "(/reset/|/invite/|/account/disconnect/)[^/?]+" "${1}REDACTED"
-				request>uri regexp "\?.*$" "?REDACTED"
+				# One expression for secret path parts, upload addresses and queries, so that nothing
+				# depends on how two filters of one field combine.
+				request>uri regexp "(?i)(/reset/|/invite/|/account/disconnect/|/uploads/|dw_up_|\?)[^?]+" "${1}REDACTED"
 				request>headers delete
 				resp_headers delete
 			}
@@ -24,8 +25,13 @@
 }
 
 {$DOORWARD_PUBLIC_URL} {
-	# Bodies over the limit get 413 here, before the gateway sees them.
-	request_body {
+	# Bodies over the limit get 413 here, before the gateway sees them. Uploads have their own.
+	@upload path /*/uploads/*/*
+	@other not path /*/uploads/*/*
+	request_body @upload {
+		max_size {$DOORWARD_LIMITS_UPLOAD_BYTES:26214400}
+	}
+	request_body @other {
 		max_size {$DOORWARD_LIMITS_BODY_BYTES:1048576}
 	}
 	reverse_proxy doorward:8717 {
@@ -51,8 +57,7 @@
 	# 	format filter {
 	# 		wrap json
 	# 		fields {
-	# 			request>uri regexp "(/reset/|/invite/|/account/disconnect/)[^/?]+" "${1}REDACTED"
-	# 			request>uri regexp "\?.*$" "?REDACTED"
+	# 			request>uri regexp "(?i)(/reset/|/invite/|/account/disconnect/|/uploads/|dw_up_|\?)[^?]+" "${1}REDACTED"
 	# 			request>headers delete
 	# 			resp_headers delete
 	# 		}

@@ -2,7 +2,8 @@
 
 Session rules only: initialize, notifications (202), tools/list, and tools/call for
 `echo` (JSON) and `slow` (event stream: one progress event, 90 s of silence, the result).
-Every POST needs the secret header named in SECRET_HEADER, else 401.
+Every POST and PUT needs the secret header named in SECRET_HEADER, else 401.
+`echo` with the argument `link` returns a one-time link for one `PUT /upload/{token}`.
 """
 
 import argparse
@@ -39,6 +40,10 @@ WHOAMI_TOOL = {
 }
 SESSIONS = set()
 SESSIONS_LOCK = threading.Lock()
+UPLOAD_PREFIX = "/upload/"
+# The unused upload tokens, each with the caller value its link was made for.
+UPLOADS = {}
+UPLOADS_LOCK = threading.Lock()
 
 
 def parse_user_headers(argv, environ):
@@ -94,6 +99,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._read_body()
         self._reply(405)
+
+    def do_PUT(self):
+        body = self._read_body()
+        if self.headers.get(SECRET_HEADER) != SECRET:
+            self._reply(401)
+            return
+        token = self.path[len(UPLOAD_PREFIX):] if self.path.startswith(UPLOAD_PREFIX) else ""
+        with UPLOADS_LOCK:
+            caller = UPLOADS.get(token)
+            if caller is not None and caller == self.headers.get("Doorward-Upload-Caller"):
+                del UPLOADS[token]
+                status = 200
+            else:
+                status = 404 if caller is None else 403
+        if status != 200:
+            self._reply(status)
+            return
+        self._json(200, {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()})
 
     def do_POST(self):
         body = self._read_body()
@@ -156,7 +179,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._rpc_error(400, request_id, -32600, f"missing header: {header}")
                 return
         name = params.get("name")
-        if name == "echo":
+        if name == "echo" and (params.get("arguments") or {}).get("link"):
+            self._upload_link(request_id)
+        elif name == "echo":
             text = (params.get("arguments") or {}).get("text", "")
             result = {"content": [{"type": "text", "text": f"echo: {text}"}], "isError": False}
             self._json(200, {"jsonrpc": "2.0", "id": request_id, "result": result})
@@ -166,6 +191,20 @@ class Handler(BaseHTTPRequestHandler):
             self._whoami(request_id)
         else:
             self._rpc_error(200, request_id, -32602, f"Unknown tool: {name}")
+
+    def _upload_link(self, request_id):
+        """The gateway's headers are absent with uploads off or its ticket table full."""
+        url = self.headers.get("Doorward-Upload-Url")
+        caller = self.headers.get("Doorward-Upload-Caller")
+        if url is None or caller is None:
+            text = "no upload link"
+        else:
+            token = secrets.token_hex(16)
+            with UPLOADS_LOCK:
+                UPLOADS[token] = caller
+            text = f"{url}/{token}"
+        result = {"content": [{"type": "text", "text": text}], "isError": url is None or caller is None}
+        self._json(200, {"jsonrpc": "2.0", "id": request_id, "result": result})
 
     def _whoami(self, request_id):
         text = "\n".join(f"{header}: {digest(self.headers.get(header))}" for header in USER_HEADERS)

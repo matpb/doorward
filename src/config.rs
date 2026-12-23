@@ -127,6 +127,16 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Whole,
     },
     Setting {
+        variable: "DOORWARD_LIMITS_UPLOAD_BYTES",
+        path: "limits.upload_bytes",
+        kind: Kind::Whole,
+    },
+    Setting {
+        variable: "DOORWARD_LIMITS_UPLOAD_SECONDS",
+        path: "limits.upload_seconds",
+        kind: Kind::Whole,
+    },
+    Setting {
         variable: "DOORWARD_LIMITS_TOOLS_LIST_BYTES",
         path: "limits.tools_list_bytes",
         kind: Kind::Whole,
@@ -291,6 +301,10 @@ pub struct Limits {
     pub body_bytes: u64,
     pub body_read_seconds: u64,
     pub write_stall_seconds: u64,
+    /// The largest file one upload may hold.
+    pub upload_bytes: u64,
+    /// The time the body of an upload has to arrive.
+    pub upload_seconds: u64,
     pub tools_list_bytes: u64,
     pub answer_memory_bytes: u64,
     pub upstream_timeout_seconds: u64,
@@ -343,6 +357,8 @@ impl Default for Limits {
             body_bytes: 1_048_576,
             body_read_seconds: 15,
             write_stall_seconds: 30,
+            upload_bytes: 26_214_400,
+            upload_seconds: 120,
             tools_list_bytes: 4_194_304,
             answer_memory_bytes: 33_554_432,
             upstream_timeout_seconds: 300,
@@ -716,6 +732,11 @@ const BODY_READ_MAX: u64 = 300;
 /// The longest `limits.write_stall_seconds`: five minutes.
 const WRITE_STALL_MAX: u64 = 300;
 
+/// The largest `limits.upload_bytes`: 1 GiB.
+const UPLOAD_BYTES_MAX: u64 = 1_073_741_824;
+/// The longest `limits.upload_seconds`: ten minutes.
+const UPLOAD_SECONDS_MAX: u64 = 600;
+
 /// Refuses an `allowed_origins` list that breaks statement 48.
 fn check_allowed_origins(entries: &[String]) -> Result<(), ConfigError> {
     if entries.len() > ORIGINS_MAX_ENTRIES {
@@ -808,6 +829,8 @@ impl Limits {
                 ("body_bytes", self.body_bytes),
                 ("body_read_seconds", self.body_read_seconds),
                 ("write_stall_seconds", self.write_stall_seconds),
+                ("upload_bytes", self.upload_bytes),
+                ("upload_seconds", self.upload_seconds),
                 ("tools_list_bytes", self.tools_list_bytes),
                 ("answer_memory_bytes", self.answer_memory_bytes),
                 ("upstream_timeout_seconds", self.upstream_timeout_seconds),
@@ -845,6 +868,16 @@ impl Limits {
         if self.write_stall_seconds > WRITE_STALL_MAX {
             return Err(ConfigError::Invalid(format!(
                 "limits.write_stall_seconds must be at most {WRITE_STALL_MAX}"
+            )));
+        }
+        if self.upload_bytes > UPLOAD_BYTES_MAX {
+            return Err(ConfigError::Invalid(format!(
+                "limits.upload_bytes must be at most {UPLOAD_BYTES_MAX}"
+            )));
+        }
+        if self.upload_seconds > UPLOAD_SECONDS_MAX {
+            return Err(ConfigError::Invalid(format!(
+                "limits.upload_seconds must be at most {UPLOAD_SECONDS_MAX}"
             )));
         }
         if self.answer_memory_bytes < self.tools_list_bytes {

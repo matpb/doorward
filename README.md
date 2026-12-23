@@ -170,6 +170,42 @@ people you would give that reach. And an `http` address carries the secret heade
 unencrypted between the gateway and the server: use `https` unless the server runs on the
 same host or on a network you trust.
 
+## File uploads
+
+A tool call cannot carry a large file well, so a server may take files by a plain `PUT`
+through the gateway. An admin turns this on per server: fill in Upload path on the server's
+page, such as `/upload`. Leave it empty to keep uploads off.
+
+While it is on, every allowed tool call reaches the server with three headers:
+`Doorward-Upload-Url`, `Doorward-Upload-Expires` (600 seconds) and `Doorward-Upload-Caller`.
+The link built from them takes one file, once, while the person still has access to that
+server and tool. The `PUT` that reaches the server carries `Doorward-Upload-Caller` too.
+
+The three can be absent from a call: uploads are off for the server, or the gateway's table of
+waiting links is full. The tool must handle that, for example by saying that it cannot take a
+file.
+
+What the server has to do:
+
+- Append one unguessable, one-time token of 16 to 128 characters (`A-Z a-z 0-9 - _`) to the
+  address: `{Doorward-Upload-Url}/{token}`.
+- Return that link only from the tool it belongs to.
+- Limit how many links may be waiting per `Doorward-Upload-Caller` value.
+- Keep, with each token, the caller value of the call it was made for, and refuse a `PUT` whose
+  `Doorward-Upload-Caller` differs: the link was then used for somebody else.
+- Never trust these headers when the server is reachable without the gateway.
+- Lock the upload path to the gateway with the secret header. Its own token alone is enough to
+  upload to it.
+- Accept `PUT` at exactly the upload path, a `/` and the token, on the scheme, host and port of
+  the server's address. The gateway sends `Content-Length`, `Content-Type:
+  application/octet-stream`, the secret header, its own `User-Agent` and
+  `Doorward-Upload-Caller`, and follows no redirect. It passes back a JSON or plain text answer
+  of at most 64 KiB.
+
+The largest file and the time it has to arrive are settings, in
+[docs/DOCKER.md](docs/DOCKER.md#settings). Behind a proxy other than the shipped Caddy, see
+there for the body limit and the logs.
+
 ## Custom headers and per-user credentials
 
 Some upstream servers need something from each person, such as an API token. Custom headers

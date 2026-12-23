@@ -31,6 +31,10 @@ SESSION_COOKIE = "__Host-doorward_session"
 UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
 NOT_FOUND_PATH = "/nothing-here-at-all/x"
 SESSION_VERSION = "2025-11-25"
+UPLOAD_PATH = "/upload"
+TICKET_PREFIX = "dw_up_"
+# The default limits.upload_bytes; the proof stack sets no other.
+UPLOAD_BYTES = 26214400
 
 
 class Fail(Exception):
@@ -366,6 +370,7 @@ def cmd_app(args, state):
             ("name", SLUG),
             ("slug", SLUG),
             ("upstream_url", UPSTREAM_URL),
+            ("upload_path", UPLOAD_PATH),
             ("secret_header_name", UPSTREAM_SECRET_HEADER),
             ("secret_header_value", secret),
         ],
@@ -526,19 +531,19 @@ def cmd_mcp(args, state):
     )
 
 
-def early_post(port, ca, path, body, headers):
-    """POSTs a body and returns (status, body, headers); an answer is read even if the send closes early."""
+def early_post(port, ca, path, body, headers, method="POST", label="A10"):
+    """Sends a body and returns (status, body, headers); an answer is read even if the send closes early."""
     context = ssl.create_default_context(cafile=ca)
     conn = TlsConnection("127.0.0.1", port, context, 60)
     try:
         try:
-            conn.request("POST", path, body=body, headers=headers)
+            conn.request(method, path, body=body, headers=headers)
         except OSError:
             pass
         response = conn.getresponse()
         return response.status, response.read(), response.getheaders()
     except (OSError, http.client.HTTPException) as error:
-        raise Fail("A10", "the body is answered", f"no answer ({type(error).__name__})")
+        raise Fail(label, "the body is answered", f"no answer ({type(error).__name__})")
     finally:
         conn.close()
 
@@ -620,6 +625,65 @@ def cmd_limits(args, state):
     code = parts[1] if len(parts) > 1 else ""
     need(code == "400", "A11", "the request is refused with 400", f"status line {status_line[:40]!r}")
     emit("PASS A11 request with Content-Length and Transfer-Encoding is refused with 400")
+
+
+def upload_link(session):
+    """The path of a new upload link, as the upstream returns it from a tool call."""
+    page = session.request("tools/call", {"name": "echo", "arguments": {"link": True}})
+    expect(page, 200, "A11b", "the call that makes an upload link")
+    answer = json_body(page) or {}
+    result = answer.get("result") or {}
+    content = result.get("content") or [{}]
+    link = content[0].get("text", "")
+    wanted = f"{session.browser.base}/{SLUG}/uploads/{TICKET_PREFIX}"
+    need(link.startswith(wanted), "A11b", "the call returns an upload link", "the answer holds none")
+    return urlsplit(link).path
+
+
+def put_file(args, path, data, label):
+    return early_post(args.port, args.ca, path, data, {"Content-Type": "application/octet-stream"}, "PUT", label)
+
+
+def cmd_upload(args, state):
+    session = McpSession(args.port, args.ca, state["access_token"], "A11b")
+    session.initialize()
+    path = upload_link(session)
+    data = os.urandom(3 * 1048576)
+    status, body, _ = put_file(args, path, data, "A11b")
+    need(status == 200, "A11b", "an upload over 1 MiB is answered 200", f"answered {status}")
+    took = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    need(json.loads(body) == took, "A11b", "the upstream got the file whole", "its size or SHA-256 differs")
+    emit(f"PASS A11b upload of {len(data)} bytes through Caddy, over the 1048576-byte body limit, arrived whole")
+
+    status, _, _ = put_file(args, path, b"again", "A11c")
+    need(status == 404, "A11c", "a second use of the link is answered 404", f"answered {status}")
+    emit("PASS A11c a second upload on the same link answered 404")
+
+    over = upload_link(session)
+    status, _, _ = put_file(args, over, b"z" * (UPLOAD_BYTES + 1), "A11d")
+    need(status == 413, "A11d", f"an upload of {UPLOAD_BYTES + 1} bytes is answered 413", f"answered {status}")
+    emit(f"PASS A11d upload of {UPLOAD_BYTES + 1} bytes, over the upload limit, answered 413")
+
+    state["uploads"] = [path, over]
+    state["unsent_upload"] = upload_link(session)
+
+
+def cmd_upload_down(args, state):
+    """With the gateway stopped, Caddy fails the upload itself."""
+    status, _, _ = put_file(args, state["unsent_upload"], b"not delivered", "A11e")
+    need(status == 502, "A11e", "an upload with the gateway stopped is answered 502", f"answered {status}")
+    emit("PASS A11e upload with the gateway stopped answered 502 by Caddy")
+
+
+def cmd_upload_logs(args, state):
+    """No part of a link is in either container's log."""
+    logs = {"Caddy": read_logs(args.caddy_cid), "gateway": read_logs(args.gw_cid)}
+    for path in [*state["uploads"], state["unsent_upload"]]:
+        ticket, token = path.split("/uploads/", 1)[1].split("/")
+        for name, text in logs.items():
+            for what, secret in (("ticket", ticket[len(TICKET_PREFIX):]), ("token", token)):
+                need(secret not in text, "A11f", f"the {name} log holds no upload {what}", "one is there")
+    emit("PASS A11f no ticket and no token in the Caddy or gateway container logs")
 
 
 def cmd_caller(args):
@@ -808,12 +872,16 @@ def build_parser():
     p.add_argument("--deadline", type=int, default=90)
     p.add_argument("--label", required=True)
 
-    for name in ("setup", "app", "mcp", "limits", "signin-a13", "signin-a14"):
+    for name in ("setup", "app", "mcp", "limits", "upload", "upload-down", "signin-a13", "signin-a14"):
         p = sub.add_parser(name)
         p.add_argument("--port", type=int, required=True)
         p.add_argument("--ca", required=True)
         if name == "setup":
             p.add_argument("--gw-cid", required=True)
+
+    p = sub.add_parser("upload-logs")
+    p.add_argument("--caddy-cid", required=True)
+    p.add_argument("--gw-cid", required=True)
 
     p = sub.add_parser("caller")
     p.add_argument("--port", type=int, required=True)
@@ -835,6 +903,9 @@ STATE_COMMANDS = {
     "app": cmd_app,
     "mcp": cmd_mcp,
     "limits": cmd_limits,
+    "upload": cmd_upload,
+    "upload-down": cmd_upload_down,
+    "upload-logs": cmd_upload_logs,
     "signin-a13": cmd_signin_a13,
     "signin-a14": cmd_signin_a14,
 }

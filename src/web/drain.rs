@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
+use axum::http::Method;
 use axum::http::header::CONTENT_LENGTH;
 use axum::middleware::Next;
 use axum::response::Response;
@@ -15,6 +16,7 @@ use http_body::{Body as _, Frame, SizeHint};
 use tokio::time::timeout;
 
 use crate::app::AppState;
+use crate::servers::valid_slug;
 
 /// The longest the gateway keeps reading an unread request body before it answers anyway.
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
@@ -58,10 +60,15 @@ impl http_body::Body for Tracked {
     }
 }
 
-/// Runs outside every other layer. A request whose declared body is over the limit is passed on
-/// as it is. Otherwise a body the route left unread is drained before the answer leaves.
+/// Outermost layer: drains a body left unread, unless it is declared over the limit, which is
+/// `limits.upload_bytes` for a PUT on an upload address and `limits.body_bytes` for all else.
 pub async fn unread_body(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let limit = state.config.limits.body_bytes;
+    let limits = &state.config.limits;
+    let limit = if request.method() == Method::PUT && is_upload_address(request.uri().path()) {
+        limits.upload_bytes
+    } else {
+        limits.body_bytes
+    };
     if declared_length(&request).is_some_and(|length| length > limit) {
         return next.run(request).await;
     }
@@ -78,6 +85,12 @@ pub async fn unread_body(State(state): State<AppState>, request: Request, next: 
         let _ = timeout(DRAIN_LIMIT, discard(rest, limit)).await;
     }
     response
+}
+
+/// True for a path of the shape `/{slug}/uploads/x/y`, whatever the method.
+fn is_upload_address(path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    matches!(segments[..], ["", slug, "uploads", _, _] if valid_slug(slug))
 }
 
 /// The `Content-Length` of the request, when it is a number.

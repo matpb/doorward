@@ -618,6 +618,7 @@ fn draft_from(fields: &FormFields) -> Draft {
         name: fields.get("name").to_owned(),
         slug: fields.get("slug").to_owned(),
         upstream_url: fields.get("upstream_url").to_owned(),
+        upload_path: fields.get("upload_path").to_owned(),
         secret_header_name: fields.get("secret_header_name").to_owned(),
         secret_header_value: fields.get("secret_header_value").to_owned(),
         pass_resources: fields.get("pass_resources") == "on",
@@ -631,6 +632,7 @@ fn sent_back_draft(draft: &Draft) -> Draft {
         name: ui::sent_back(&draft.name, ui::SENT_BACK_LIMIT),
         slug: ui::sent_back(&draft.slug, ui::SENT_BACK_LIMIT),
         upstream_url: ui::sent_back(&draft.upstream_url, ui::SENT_BACK_LIMIT),
+        upload_path: ui::sent_back(&draft.upload_path, ui::SENT_BACK_LIMIT),
         secret_header_name: ui::sent_back(&draft.secret_header_name, ui::SENT_BACK_LIMIT),
         secret_header_value: String::new(),
         pass_resources: draft.pass_resources,
@@ -649,6 +651,7 @@ fn draft_of(server: &Server) -> Draft {
         name: server.name.clone(),
         slug: server.slug.clone(),
         upstream_url: server.upstream_url.clone(),
+        upload_path: server.upload_path.clone(),
         secret_header_name: server.secret_header_name.clone(),
         secret_header_value: String::new(),
         pass_resources: server.pass_resources,
@@ -1177,6 +1180,7 @@ pub async fn post_check_lockdown(
         server_id: id,
         slug: server.slug,
         url: probed_url.clone(),
+        upload_path: String::new(),
         secret: None,
     };
     let verdict = catalog::lockdown(&state, &probe).await;
@@ -1541,6 +1545,7 @@ fn refused_field(refusal: Refusal) -> Option<(&'static str, &'static str)> {
         Refusal::Name => Some(("server-name", "name")),
         Refusal::Slug | Refusal::Taken => Some(("server-slug", "path")),
         Refusal::UpstreamUrl => Some(("server-url", "upstream address")),
+        Refusal::UploadPath => Some(("server-upload", "upload path")),
         Refusal::SecretName => Some(("secret-name", "header name")),
         Refusal::SecretValue => Some(("secret-value", "header value")),
         Refusal::UnknownUser => None,
@@ -1813,6 +1818,14 @@ fn settings_fields(
     let url_error = error_on("server-url");
     let url_note = ui::note_under(url_error, Some("An http or https address."));
     let url_described = url_note.describer("server-url");
+    let upload_error = error_on("server-upload");
+    let upload_note = ui::note_under(
+        upload_error,
+        Some(
+            "The path on the upstream host that takes files, such as /upload. Leave empty to keep uploads off.",
+        ),
+    );
+    let upload_described = upload_note.describer("server-upload");
     let secret_name_error = error_on("secret-name");
     let secret_name_note = ui::note_under(secret_name_error, None);
     let secret_name_described = secret_name_note.describer("secret-name");
@@ -1903,6 +1916,18 @@ fn settings_fields(
                         aria-invalid=[ui::invalid(url_error)] aria-describedby=[url_described.as_deref()];
                 },
                 url_note,
+            ))
+        }
+        div.fields {
+            (ui::field(
+                "server-upload",
+                "Upload path",
+                true,
+                html! {
+                    input.mono id="server-upload" name="upload_path" type="text" value=(draft.upload_path)
+                        aria-invalid=[ui::invalid(upload_error)] aria-describedby=[upload_described.as_deref()];
+                },
+                upload_note,
             ))
         }
         fieldset.flow {

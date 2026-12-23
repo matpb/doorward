@@ -1,6 +1,8 @@
 //! Upstream client and catalog tests, against small upstreams that each test starts on 127.0.0.1.
 
 use std::io;
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,13 +23,17 @@ use super::budget::Budget;
 use super::catalog::{self, RefreshError};
 use super::combined;
 use super::links::Links;
+use super::tickets::Ticket;
 use super::upstream::{self, Cause, Fault, Kind, Outgoing, Target, TargetError};
 use crate::app::AppState;
 use crate::cimd::UnavailableCimd;
-use crate::clock::SystemClock;
+use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
 use crate::crypto::{Keys, PasswordHasher};
 use crate::db::Db;
+use crate::oauth::families::{self, NewFamily};
+use crate::oauth::guard::{self, Caller};
+use crate::proxy;
 use crate::servers;
 
 const UNAVAILABLE: &str = "The last refresh failed: the upstream did not answer with a tool list.";
@@ -446,6 +452,7 @@ pub async fn fixture_with(edit: impl FnOnce(&mut Config)) -> Fixture {
         limiter,
         links: Arc::new(Links::with_budget(budget)),
         turns: Arc::new(combined::Turns::default()),
+        tickets: Arc::default(),
     };
     let server_id = state
         .db
@@ -471,6 +478,7 @@ fn target_at(fixture: &Fixture, url: &str) -> Target {
         server_id: fixture.server_id,
         slug: "demo".to_owned(),
         url: url.to_owned(),
+        upload_path: String::new(),
         secret: None,
     }
 }
@@ -492,6 +500,7 @@ fn post(headers: HeaderMap, body: &str) -> Outgoing {
         body: Bytes::from(body.to_owned()),
         with_secret: true,
         user_headers: Vec::new(),
+        upload: None,
     }
 }
 
@@ -1655,4 +1664,172 @@ async fn an_error_answer_in_a_stream_ends_the_wait() {
         started.elapsed() < Duration::from_secs(2),
         "the error answer ends the wait"
     );
+}
+
+const UPLOAD_URL: &str = "doorward-upload-url";
+
+/// A session-generation upstream that answers a handshake and every tools/call.
+fn calls_only(seen: &Seen) -> Plan {
+    // The gateway refuses a session id that another connection holds, so each is new.
+    static SESSIONS: AtomicUsize = AtomicUsize::new(0);
+    let id = seen.json()["id"].clone();
+    let json = |session, message: Value| {
+        answer(200, session, Some("application/json"), &message.to_string())
+    };
+    match seen.rpc().as_str() {
+        "initialize" => json(
+            Some(&format!(
+                "sess-{}",
+                SESSIONS.fetch_add(1, Ordering::Relaxed)
+            )),
+            rpc_result(
+                &id,
+                json!({"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                       "serverInfo": {"name": "up", "version": "1"}}),
+            ),
+        ),
+        "tools/call" => json(None, rpc_result(&id, json!({"content": []}))),
+        "notifications/initialized" => answer(202, None, None, ""),
+        _ => json(
+            None,
+            json!({"jsonrpc": "2.0", "id": id,
+                   "error": {"code": -32601, "message": "Method not found"}}),
+        ),
+    }
+}
+
+/// The caller the bearer check gives a new token of `user`, for one server or the combined endpoint.
+async fn admitted(fixture: &Fixture, user: i64, server: Option<i64>) -> Caller {
+    let access = fixture
+        .state
+        .db
+        .call(move |conn| {
+            let now = SystemClock.now().unix_timestamp();
+            let new = NewFamily {
+                user_id: user,
+                server_id: server,
+                client_id: "dcr_test",
+                client_name: "client",
+                auth_epoch: 0,
+            };
+            let family = families::create(conn, &new, now, 90)?;
+            Ok(families::mint_pair(conn, family, now, &Default::default())?.access_token)
+        })
+        .await
+        .expect("token");
+    let mut headers = HeaderMap::new();
+    let bearer = HeaderValue::from_str(&format!("Bearer {access}")).expect("header");
+    headers.insert(header::AUTHORIZATION, bearer);
+    let target = match server {
+        Some(_) => guard::Target::Server("demo"),
+        None => guard::Target::Combined,
+    };
+    let (caller, _open) =
+        guard::check(&fixture.state, Ipv4Addr::LOCALHOST.into(), &headers, target)
+            .await
+            .unwrap_or_else(|_| panic!("the token must pass the bearer check"));
+    caller
+}
+
+/// One tools/call of `echo` on `/demo`, or on `/mcp` without a server.
+async fn call_echo(fixture: &Fixture, user: i64, server: Option<i64>) -> u16 {
+    let caller = admitted(fixture, user, server).await;
+    let name = if server.is_some() {
+        "echo"
+    } else {
+        "demo__echo"
+    };
+    let body = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                      "params": {"name": name, "arguments": {}}});
+    let request = Request::builder()
+        .method(Method::POST)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    let response = match server {
+        Some(_) => proxy::handle(&fixture.state, caller, "demo", request).await,
+        None => combined::handle(&fixture.state, caller, request).await,
+    };
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("body");
+    let reply: Value = serde_json::from_slice(&bytes).expect("JSON");
+    assert!(reply.get("result").is_some(), "{reply}");
+    status
+}
+
+/// Whether the last tools/call the upstream got carried the upload address.
+fn last_call_carried_an_address(up: &TestUpstream) -> bool {
+    let seen = up.seen();
+    let call = seen.iter().rev().find(|seen| seen.rpc() == "tools/call");
+    call.expect("a call").header(UPLOAD_URL).is_some()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tools_call_with_a_full_ticket_table_goes_upstream_without_the_upload_headers() {
+    let up = TestUpstream::start(calls_only).await;
+    let fixture = fixture().await;
+    let (url, server) = (up.url.clone(), fixture.server_id);
+    let user = fixture
+        .state
+        .db
+        .call(move |conn| {
+            conn.execute(
+                "UPDATE servers SET upstream_url = ?1, upload_path = '/upload' WHERE id = ?2",
+                params![url, server],
+            )?;
+            conn.execute(
+                "INSERT INTO users (email, password_hash, role, created_at) \
+                 VALUES ('bob@example.com', 'hash', 'user', 0)",
+                [],
+            )?;
+            let user = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO user_servers (user_id, server_id) VALUES (?1, ?2)",
+                params![user, server],
+            )?;
+            let now = SystemClock.now().unix_timestamp();
+            catalog::replace(conn, server, &[tool("echo")], now)?;
+            Ok(user)
+        })
+        .await
+        .expect("rows");
+    for on in [Some(server), None] {
+        assert_eq!(call_echo(&fixture, user, on).await, 200);
+        assert!(
+            last_call_carried_an_address(&up),
+            "room in the table: {on:?}"
+        );
+    }
+
+    let target = target_at(&fixture, &up.url);
+    let now = SystemClock.now().unix_timestamp();
+    let mut held_by = 1_000;
+    'full: loop {
+        held_by += 1;
+        let caller = Arc::new(Caller {
+            user_id: held_by,
+            user_email: "other@example.com".to_owned(),
+            family_id: 1,
+            server_id: Some(server),
+            client_name: "client".to_owned(),
+            token_hash: "hash".to_owned(),
+            admitted: now,
+            values_version: 0,
+        });
+        for _ in 0..1_000 {
+            let ticket = Ticket::new(Arc::clone(&caller), &target, "echo");
+            if fixture.state.tickets.mint(ticket, now).is_none() {
+                break 'full;
+            }
+        }
+    }
+
+    for on in [Some(server), None] {
+        assert_eq!(call_echo(&fixture, user, on).await, 200, "{on:?}");
+        assert!(!last_call_carried_an_address(&up), "a full table: {on:?}");
+    }
 }

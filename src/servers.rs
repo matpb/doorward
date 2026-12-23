@@ -49,6 +49,9 @@ const REFUSED_HEADERS: [&str; 13] = [
     "user-agent",
 ];
 
+/// The start of the names of the upload headers, which only the gateway sends, in lower case.
+pub const UPLOAD_HEADER_PREFIX: &str = "doorward-upload-";
+
 /// Token characters of RFC 9110 besides ASCII letters and digits.
 const TOKEN_MARKS: &[u8] = b"!#$%&'*+-.^_`|~";
 
@@ -70,6 +73,10 @@ pub enum Refusal {
     SecretName,
     #[error("The secret header value must be visible ASCII or spaces, at most 4096 characters.")]
     SecretValue,
+    #[error(
+        "Start the upload path with /, such as /upload. Use only letters, digits and . _ ~ - between slashes, at most 128 characters."
+    )]
+    UploadPath,
     #[error("Another server already uses that path.")]
     Taken,
     #[error("Choose only users that exist.")]
@@ -82,6 +89,7 @@ pub struct Draft {
     pub name: String,
     pub slug: String,
     pub upstream_url: String,
+    pub upload_path: String,
     pub secret_header_name: String,
     pub secret_header_value: String,
     pub pass_resources: bool,
@@ -95,6 +103,7 @@ impl fmt::Debug for Draft {
             .field("name", &self.name)
             .field("slug", &self.slug)
             .field("upstream_url", &self.upstream_url)
+            .field("upload_path", &self.upload_path)
             .field("secret_header_name", &self.secret_header_name)
             .field("secret_header_value", &redacted(&self.secret_header_value))
             .field("pass_resources", &self.pass_resources)
@@ -131,6 +140,8 @@ pub struct Settings {
     pub name: String,
     pub slug: String,
     pub upstream_url: String,
+    /// Empty when uploads are off.
+    pub upload_path: String,
     pub pass_resources: bool,
     pub pass_prompts: bool,
     /// None when no secret value was posted.
@@ -193,6 +204,20 @@ pub fn valid_secret_header_name(name: &str) -> bool {
         && !REFUSED_HEADERS.contains(&lower.as_str())
         && !lower.starts_with("proxy-")
         && !lower.starts_with("mcp-")
+        && !lower.starts_with(UPLOAD_HEADER_PREFIX)
+}
+
+/// `/` and plain segments, none empty, `.` or `..`, at most 128 characters (statement 106).
+pub fn valid_upload_path(path: &str) -> bool {
+    path.len() <= 128
+        && path.strip_prefix('/').is_some_and(|rest| {
+            rest.split('/').all(|segment| {
+                !matches!(segment, "" | "." | "..")
+                    && segment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte))
+            })
+        })
 }
 
 /// Visible ASCII and spaces only (no control characters), at most 4096 characters.
@@ -215,18 +240,22 @@ pub fn clean_name(text: &str) -> Option<String> {
     }
 }
 
-/// Checks a draft in the order name, slug, upstream address, secret pair.
+/// Checks a draft in the order name, slug, upstream address, upload path, secret pair.
 pub fn check(draft: &Draft) -> Result<Settings, Refusal> {
     let name = clean_name(&draft.name).ok_or(Refusal::Name)?;
     if !valid_slug(&draft.slug) {
         return Err(Refusal::Slug);
     }
     let upstream_url = upstream_url(&draft.upstream_url).ok_or(Refusal::UpstreamUrl)?;
+    if !draft.upload_path.is_empty() && !valid_upload_path(&draft.upload_path) {
+        return Err(Refusal::UploadPath);
+    }
     let secret = secret_of(draft)?;
     Ok(Settings {
         name,
         slug: draft.slug.clone(),
         upstream_url,
+        upload_path: draft.upload_path.clone(),
         pass_resources: draft.pass_resources,
         pass_prompts: draft.pass_prompts,
         secret,
@@ -282,6 +311,7 @@ pub struct Server {
     pub name: String,
     pub slug: String,
     pub upstream_url: String,
+    pub upload_path: String,
     pub secret_header_name: String,
     pub has_secret: bool,
     pub pass_resources: bool,
@@ -336,6 +366,7 @@ pub fn open_secret(keys: &Keys, id: i64, sealed: &str) -> Result<String, CryptoE
 pub struct Upstream {
     pub slug: String,
     pub upstream_url: String,
+    pub upload_path: String,
     pub secret_header_name: String,
     pub sealed_secret: Option<String>,
 }
@@ -343,7 +374,7 @@ pub struct Upstream {
 /// The proxy's view of one server, or None when no row has the id.
 pub fn load_upstream(conn: &Connection, id: i64) -> rusqlite::Result<Option<Upstream>> {
     conn.query_row(
-        "SELECT slug, upstream_url, secret_header_name, secret_header_value \
+        "SELECT slug, upstream_url, secret_header_name, secret_header_value, upload_path \
          FROM servers WHERE id = ?1",
         params![id],
         |row| {
@@ -352,6 +383,7 @@ pub fn load_upstream(conn: &Connection, id: i64) -> rusqlite::Result<Option<Upst
                 upstream_url: row.get(1)?,
                 secret_header_name: row.get(2)?,
                 sealed_secret: row.get(3)?,
+                upload_path: row.get(4)?,
             })
         },
     )
@@ -423,8 +455,8 @@ pub fn unchecked_count(conn: &Connection) -> rusqlite::Result<i64> {
 pub fn load(conn: &Connection, id: i64) -> rusqlite::Result<Option<Server>> {
     conn.query_row(
         "SELECT id, name, slug, upstream_url, secret_header_name, \
-         secret_header_value IS NOT NULL, pass_resources, pass_prompts, lockdown, catalog_error \
-         FROM servers WHERE id = ?1",
+         secret_header_value IS NOT NULL, pass_resources, pass_prompts, lockdown, catalog_error, \
+         upload_path FROM servers WHERE id = ?1",
         params![id],
         |row| {
             Ok(Server {
@@ -438,6 +470,7 @@ pub fn load(conn: &Connection, id: i64) -> rusqlite::Result<Option<Server>> {
                 pass_prompts: row.get(7)?,
                 lockdown: row.get(8)?,
                 catalog_error: row.get(9)?,
+                upload_path: row.get(10)?,
             })
         },
     )
@@ -486,15 +519,16 @@ pub fn insert(
     created_at: i64,
 ) -> rusqlite::Result<Option<i64>> {
     let result = tx.execute(
-        "INSERT INTO servers (name, slug, upstream_url, pass_resources, pass_prompts, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO servers (name, slug, upstream_url, pass_resources, pass_prompts, created_at, \
+         upload_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             settings.name,
             settings.slug,
             settings.upstream_url,
             settings.pass_resources,
             settings.pass_prompts,
-            created_at
+            created_at,
+            settings.upload_path
         ],
     );
     match result {
@@ -513,7 +547,7 @@ pub fn update(
 ) -> rusqlite::Result<bool> {
     let result = tx.execute(
         "UPDATE servers SET name = ?1, slug = ?2, upstream_url = ?3, pass_resources = ?4, \
-         pass_prompts = ?5, lockdown = ?6 WHERE id = ?7",
+         pass_prompts = ?5, lockdown = ?6, upload_path = ?7 WHERE id = ?8",
         params![
             settings.name,
             settings.slug,
@@ -521,6 +555,7 @@ pub fn update(
             settings.pass_resources,
             settings.pass_prompts,
             lockdown,
+            settings.upload_path,
             id
         ],
     );
@@ -988,5 +1023,58 @@ mod tests {
         .expect("update");
         let none = db.call(|conn| open_servers(conn)).await.expect("query");
         assert!(none.is_empty(), "no open server must give no rows");
+    }
+
+    #[test]
+    fn an_upload_path_is_a_slash_and_plain_segments_of_at_most_128_characters() {
+        let longest = format!("/{}", "a".repeat(127));
+        for path in [
+            "/upload",
+            "/v1/A-b_c.d~e",
+            "/.well-known/a..b/...",
+            &longest,
+        ] {
+            assert!(valid_upload_path(path), "{path:?} is accepted");
+        }
+        let too_long = format!("/{}", "a".repeat(128));
+        for path in [
+            "",
+            "/",
+            "upload",
+            "//a",
+            "/a//b",
+            "/a/",
+            "/.",
+            "/..",
+            "/a/../b",
+            "/a b",
+            "/a?b",
+            "/a#b",
+            "/a%2F",
+            "/a\\b",
+            "/caf\u{e9}",
+            &too_long,
+        ] {
+            assert!(!valid_upload_path(path), "{path:?} is refused");
+        }
+    }
+
+    #[test]
+    fn a_header_name_that_starts_with_doorward_upload_is_refused_in_any_case() {
+        for name in [
+            "doorward-upload-url",
+            "Doorward-Upload-X",
+            "DOORWARD-UPLOAD-",
+        ] {
+            assert!(!valid_secret_header_name(name), "{name} is refused");
+        }
+        for name in [
+            "x-doorward-trace",
+            "doorward",
+            "Doorward-Secret",
+            "doorward-upload",
+        ] {
+            assert!(valid_secret_header_name(name), "{name} is accepted");
+        }
     }
 }

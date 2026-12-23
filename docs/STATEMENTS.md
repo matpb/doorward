@@ -618,7 +618,8 @@ O. Added for file uploads
     off for that server: no upload link is made and its upload address answers 404. A path starts
     with `/`, is at most 128 characters, and each of its segments is letters, digits, `.`, `_`,
     `~` or `-`, never empty, `.` or `..`. The names of headers an admin declares, and of the
-    secret header, may not start with `doorward-`.
+    secret header, may not start with `doorward-upload-`, in any case of the letters. Another
+    name starting `doorward-` is a name like any other.
 107. When a tools/call that every rule allows is sent to a server with uploads on, on either
     endpoint, the gateway adds three headers: `Doorward-Upload-Url`, which is
     `<public_url>/<path>/uploads/<ticket>`, `Doorward-Upload-Expires`, in seconds (600), and
@@ -626,14 +627,18 @@ O. Added for file uploads
     the gateway restarts and tell nothing else about them, so a server can limit what each person
     leaves waiting whatever else the request claims. The
     gateway's values win over any header of the same name from the client, a declared header or
-    the secret header. No other request carries them: not a refused call, a handshake, a list, a
-    catalog refresh, the lock-down check, a GET or a DELETE. The gateway changes no answer: the
-    server appends one `/` and its own one-time token to the address and returns it as it likes.
+    the secret header. No other request carries them, but for the one of statement 108 on the
+    upload itself: not a refused call, a handshake, a list, a catalog refresh, the lock-down
+    check, a GET or a DELETE. The gateway changes no answer: the server appends one `/` and its
+    own one-time token to the address and returns it as it likes.
 108. `PUT /<path>/uploads/<ticket>/<token>` sends the body to the origin of the server's upstream
     address, its upload path, `/` and the token, and nowhere else. The token is 16 to 128 letters,
     digits, `-` or `_`. Any percent sign, empty segment or extra segment is refused. Redirects are
-    not followed. Upstream goes the length, `application/octet-stream`, the server's secret header
-    and the gateway's User-Agent, and nothing the client sent.
+    not followed. Upstream goes the length, `application/octet-stream`, the server's secret header,
+    the gateway's User-Agent and `Doorward-Upload-Caller`, and nothing the client sent. The caller
+    value is the one of the call the link was made for, so a server can refuse a token it issued
+    to somebody else. It is the only one of the three upload headers on the upload, and no stored
+    secret header replaces it.
 109. A ticket is 256 random bits, kept in memory only as a hash, and is good for one upload within
     600 seconds, for the user, connection, tool and server it was made for. Of any number of
     concurrent uploads on one ticket, at most one reaches the server. An unknown, used, expired or
@@ -645,15 +650,21 @@ O. Added for file uploads
 111. An upload needs an exact `Content-Length` (411) that is not zero (400) nor over
     `limits.upload_bytes` (413; 25 MiB by default) and no `Content-Encoding` (400); none of these
     uses up the ticket. The body has `limits.upload_seconds` (120 by default) to arrive. A user has
-    at most 2 uploads running; another gets 429 and keeps its ticket. The body is streamed: the
-    gateway never holds it whole and never writes any of it to disk.
+    at most 2 uploads running to one server; another to that server gets 429 and keeps its
+    ticket. The body is streamed: the gateway never holds it whole and never writes any of it to
+    disk.
 112. The answer keeps the server's status when it is 2xx or 4xx, except 401 and 407; anything else is a
-    502. Its body is relayed only as JSON or plain text of at most 64 KiB, inert in a browser and
-    not cached. No other header of the server's answer is passed on.
+    502, and so is a 2xx that came before the whole file went to the server. The body of the
+    server's answer, whatever its status, is relayed only as JSON or plain text of at most 64 KiB,
+    inert in a browser and not cached. No other header of the server's answer is passed on. An
+    answer that does not fit the memory budget of statement 75 is not the server's fault: `503`
+    with no `Retry-After`, and the upload's row says `unavailable`.
 113. Each upload that used up its ticket, and each one refused because access was lost, writes one
     activity row of kind `upload` with the user, server, tool, outcome and size. Uploads are not
     counted as tool calls. No ticket, token or upload address appears in an activity row, an
-    export, a log line, an error page, or the logs of the Caddyfile in this repository.
+    export, a log line, an error page, or the logs of the Caddyfile in this repository. One
+    case is left: an address whose holder percent-encodes both the word `uploads` and the ticket
+    prefix by hand is refused, and may be logged by Caddy.
 114. Tickets clean themselves up. Expired tickets are removed by the housekeeping run and when room
     is needed. A user holds at most 1,000 and loses only their own oldest beyond that. When the
     whole table (65,536) is full of live tickets, calls still work and carry no upload address.

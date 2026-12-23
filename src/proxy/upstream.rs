@@ -8,12 +8,16 @@ use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, USER_AGENT};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method};
 
 use super::budget::Reservation;
+use super::tickets::{LIFETIME_SECONDS, Offer};
 use crate::app::AppState;
 use crate::db::DbError;
 use crate::report;
 use crate::servers;
 
-const USER_AGENT_VALUE: &str = concat!("doorward/", env!("CARGO_PKG_VERSION"));
+pub(super) const USER_AGENT_VALUE: &str = concat!("doorward/", env!("CARGO_PKG_VERSION"));
+const UPLOAD_URL: HeaderName = HeaderName::from_static("doorward-upload-url");
+const UPLOAD_EXPIRES: HeaderName = HeaderName::from_static("doorward-upload-expires");
+const UPLOAD_CALLER: HeaderName = HeaderName::from_static("doorward-upload-caller");
 
 /// The most time a list of tools may take on a miss, whichever endpoint asks.
 pub(crate) const LIST_LIMIT: Duration = Duration::from_secs(10);
@@ -36,6 +40,8 @@ pub struct Target {
     pub server_id: i64,
     pub slug: String,
     pub url: String,
+    /// Empty when uploads are off.
+    pub upload_path: String,
     pub secret: Option<(HeaderName, HeaderValue)>,
 }
 
@@ -64,6 +70,7 @@ pub async fn target(state: &AppState, server_id: i64) -> Result<Option<Target>, 
         server_id,
         slug: stored.slug,
         url: stored.upstream_url,
+        upload_path: stored.upload_path,
         secret,
     }))
 }
@@ -92,6 +99,10 @@ pub enum Cause {
     TooLarge,
     NotJson,
     NotMcp,
+    /// The server answered an upload with a 2xx before it had the whole file.
+    EarlyAnswer,
+    /// The server stopped reading the body of an upload.
+    StoppedReading,
     /// The stored secret of the server cannot be opened; the gateway's fault, not the upstream's.
     SecretUnreadable,
     /// The answer memory budget is used up while an answer is read; the gateway's condition, not the upstream's.
@@ -121,6 +132,8 @@ impl fmt::Display for Fault {
             Cause::TooLarge => f.write_str("an answer over the size limit"),
             Cause::NotJson => f.write_str("an answer that is not valid JSON"),
             Cause::NotMcp => f.write_str("an answer that is not an MCP answer"),
+            Cause::EarlyAnswer => f.write_str("an answer before the whole file was sent"),
+            Cause::StoppedReading => f.write_str("the server stopped reading"),
             Cause::SecretUnreadable => f.write_str("the stored secret cannot be opened"),
             Cause::Busy | Cause::BusyBeforeSend => {
                 f.write_str("the answer memory budget is exhausted")
@@ -139,6 +152,8 @@ pub struct Outgoing {
     pub with_secret: bool,
     /// The caller's resolved custom headers; the server's secret is set last, so it wins a name clash.
     pub user_headers: Vec<(HeaderName, HeaderValue)>,
+    /// The upload headers of a tools/call; None for every other request (statement 107).
+    pub upload: Option<Offer>,
 }
 
 /// What a request carries besides its body: the secret when `secret`, and the caller's custom headers.
@@ -161,6 +176,7 @@ pub async fn send(
         body,
         with_secret,
         user_headers,
+        upload,
     } = outgoing;
     headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
     for (name, value) in user_headers {
@@ -169,6 +185,7 @@ pub async fn send(
     if with_secret && let Some((name, value)) = &target.secret {
         headers.insert(name.clone(), value.clone());
     }
+    set_gateway_headers(&mut headers, upload);
     let request = state
         .http
         .request(method, target.url.as_str())
@@ -179,6 +196,52 @@ pub async fn send(
         Ok(Err(err)) if err.is_timeout() => Err(Fault(Cause::NoAnswerInTime)),
         Ok(Err(_)) => Err(Fault(Cause::NoConnection)),
         Err(_) => Err(Fault(Cause::NoAnswerInTime)),
+    }
+}
+
+/// The headers of an upload to the server (statement 108): the secret, and of the upload headers
+/// only the caller value, added last so that nothing stored replaces it.
+pub(super) fn upload_headers(
+    target: &Target,
+    length: u64,
+    caller: Option<HeaderValue>,
+) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
+    if let Some((name, value)) = &target.secret {
+        headers.insert(name.clone(), value.clone());
+    }
+    remove_upload_headers(&mut headers);
+    if let Some(caller) = caller {
+        headers.insert(UPLOAD_CALLER, caller);
+    }
+    headers
+}
+
+/// Removes every upload header, whoever named it.
+fn remove_upload_headers(headers: &mut HeaderMap) {
+    let named: Vec<HeaderName> = headers
+        .keys()
+        .filter(|name| name.as_str().starts_with(servers::UPLOAD_HEADER_PREFIX))
+        .cloned()
+        .collect();
+    for name in named {
+        headers.remove(name);
+    }
+}
+
+/// Removes every upload header and adds the gateway's own last.
+fn set_gateway_headers(headers: &mut HeaderMap, upload: Option<Offer>) {
+    remove_upload_headers(headers);
+    if let Some(offer) = upload {
+        headers.insert(UPLOAD_URL, offer.url);
+        headers.insert(UPLOAD_EXPIRES, HeaderValue::from(LIFETIME_SECONDS));
+        headers.insert(UPLOAD_CALLER, offer.caller);
     }
 }
 

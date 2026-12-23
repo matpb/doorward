@@ -32,7 +32,11 @@ pub async fn security_headers(
     request: Request,
     next: Next,
 ) -> Response {
-    let mut response = next.run(request).await;
+    page_headers(&state, next.run(request).await)
+}
+
+/// The browser-page headers on one response.
+pub(super) fn page_headers(state: &AppState, mut response: Response) -> Response {
     let https = state.config.https_public();
     let headers = response.headers_mut();
     if https {

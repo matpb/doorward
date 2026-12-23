@@ -18,6 +18,7 @@ use tokio::time::timeout;
 use super::budget::{Budget, Reservation};
 use super::catalog::{self, SESSION, STATELESS, request_headers};
 use super::sse::sse_events;
+use super::tickets::Offer;
 use super::upstream::{
     self, BodyError, Cause, Fault, Kind, Outgoing, Target, read_body, read_stream, time_limit,
 };
@@ -73,6 +74,8 @@ pub enum Ask<'a> {
         name: &'a str,
         arguments: Option<&'a RawValue>,
         progress_token: Option<&'a Value>,
+        /// The upload headers, which only a call can carry.
+        upload: Option<Offer>,
     },
 }
 
@@ -615,6 +618,7 @@ fn owned_target(target: &Target) -> Target {
         server_id: target.server_id,
         slug: target.slug.clone(),
         url: target.url.clone(),
+        upload_path: target.upload_path.clone(),
         secret: target.secret.clone(),
     }
 }
@@ -719,6 +723,7 @@ fn outgoing(
         Ask::Call { .. } => "tools/call",
     };
     let mut headers = request_headers(version, stateless.then_some(method), session);
+    let mut offered = None;
     let body = match ask {
         Ask::List { cursor } => envelope(
             id,
@@ -732,7 +737,9 @@ fn outgoing(
             name,
             arguments,
             progress_token,
+            upload,
         } => {
+            offered.clone_from(upload);
             if stateless {
                 let value = HeaderValue::from_str(name).map_err(|_| Fault(Cause::NoConnection))?;
                 headers.insert(HeaderName::from_static("mcp-name"), value);
@@ -754,6 +761,7 @@ fn outgoing(
         body,
         with_secret: true,
         user_headers: user_headers.to_vec(),
+        upload: offered,
     })
 }
 
@@ -904,6 +912,7 @@ async fn send_post(
         body,
         with_secret: true,
         user_headers: user_headers.to_vec(),
+        upload: None,
     };
     upstream::send(state, target, outgoing).await
 }

@@ -52,6 +52,8 @@ pub(super) const CHECK_FAILED: &str = "the access check could not be done";
 const CLOSED: &str = "the client closed the stream";
 /// The detail of a row whose tool reported an error.
 pub(super) const TOOL_ERROR: &str = "the tool reported an error";
+/// The detail of a row whose client left before the answer.
+const LEFT: &str = "the client left before the answer";
 
 /// Why the relay ended.
 #[derive(Clone, Copy)]
@@ -338,11 +340,104 @@ pub(super) fn detail_of(answer: &Value, outcome: &str) -> &'static str {
     }
 }
 
+/// The activity row a tools/call or an upload owes once it is on its way. Dropped unsettled,
+/// because the client left, it writes the row from its own task.
+pub(super) struct Owed {
+    ctx: Option<Owned>,
+    kind: &'static str,
+    pub(super) tool: String,
+    /// What the row's detail starts with; None for a tools/call.
+    prefix: Option<String>,
+}
+
+impl Owed {
+    /// The row of a tools/call.
+    pub(super) fn of(owned: Owned, tool: &str) -> Owed {
+        Owed {
+            ctx: Some(owned),
+            kind: "tool_call",
+            tool: tool.to_owned(),
+            prefix: None,
+        }
+    }
+
+    /// The row of an upload of `size` bytes on a ticket made for `tool`.
+    pub(super) fn upload(owned: Owned, tool: &str, size: u64) -> Owed {
+        let mut owed = Owed::of(owned, tool);
+        owed.kind = "upload";
+        owed.prefix = Some(format!("{size} bytes"));
+        owed
+    }
+
+    /// Writes the row with `outcome` and `detail` in its own task and waits for it, so a dropped waiter
+    /// writes nothing more.
+    pub(super) async fn settle(mut self, outcome: &str, detail: &str) {
+        let Some(write) = self.write(outcome, detail) else {
+            return;
+        };
+        if let Err(err) = tokio::spawn(write).await {
+            report::failure("activity row", &err);
+        }
+    }
+
+    /// Gives the row to the stream relay, which writes it when the stream ends.
+    pub(super) fn hand_over(mut self) {
+        self.ctx = None;
+    }
+
+    /// The write of the row, once.
+    fn write(
+        &mut self,
+        outcome: &str,
+        detail: &str,
+    ) -> Option<impl Future<Output = ()> + Send + use<>> {
+        let ctx = self.ctx.take()?;
+        let kind = self.kind;
+        let tool = std::mem::take(&mut self.tool);
+        let outcome = outcome.to_owned();
+        let detail = match self.prefix.take() {
+            Some(prefix) if detail.is_empty() => prefix,
+            Some(prefix) => format!("{prefix}, {detail}"),
+            None => detail.to_owned(),
+        };
+        Some(async move {
+            record_kind(&ctx, kind, &tool, "allow", &outcome, &detail).await;
+        })
+    }
+}
+
+impl Drop for Owed {
+    // Unsettled only when the handler was dropped, so the client left before the answer.
+    fn drop(&mut self) {
+        let Some(write) = self.write("error", LEFT) else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(write);
+            }
+            Err(err) => report::failure("activity row", &err),
+        }
+    }
+}
+
 /// One tool_call row. A failed write is reported and changes nothing else.
 pub(super) async fn record(ctx: &Owned, tool: &str, decision: &str, outcome: &str, detail: &str) {
+    record_kind(ctx, "tool_call", tool, decision, outcome, detail).await;
+}
+
+/// `record` for a row of any kind.
+async fn record_kind(
+    ctx: &Owned,
+    kind: &str,
+    tool: &str,
+    decision: &str,
+    outcome: &str,
+    detail: &str,
+) {
     let elapsed = i64::try_from(ctx.started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let event = OwnedEvent {
-        kind: "tool_call".to_owned(),
+        kind: kind.to_owned(),
         user_id: Some(ctx.caller.user_id),
         user_email: ctx.caller.user_email.clone(),
         server_id: Some(ctx.server_id),

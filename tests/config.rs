@@ -186,6 +186,8 @@ fn sections_default_when_absent() {
             tools_list_bytes: 4_194_304,
             answer_memory_bytes: 33_554_432,
             upstream_timeout_seconds: 300,
+            upload_bytes: 26_214_400,
+            upload_seconds: 120,
             catalog_refresh_seconds: 30,
             account_failures: 5,
             account_ceiling: 50,

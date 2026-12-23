@@ -24,6 +24,15 @@ const CAROL: &str = "carol@example.com";
 const EVIL: &str = "https://evil.example.com";
 const EVIL_ADDRESS: &str = "https://evil.example.com/s/uploads/forged";
 const FORGED_CALLER: &str = "forged-caller-AAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const BUSY: &str = "Too many uploads are running.\n";
+const EMPTY: &str = "An upload must not be empty.\n";
+const ENCODED: &str = "An upload must not be encoded.\n";
+const NO_LENGTH: &str = "An upload needs a Content-Length.\n";
+const TOO_LARGE: &str = "The file is too large.\n";
+const LATE: &str = "The upload took too long.\n";
+const BROKEN: &str = "The upload ended early.\n";
+const NOT_TAKEN: &str = "The server did not take the upload.\n";
+const UNANSWERED: &str = "The server did not answer. The file may have arrived.\n";
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test-client","version":"0"}}}"#;
 /// The body length of the uploads that are sent in two halves.
 const LARGE: usize = 1_048_576;
@@ -270,7 +279,7 @@ async fn a_ticket_is_refused_once_a_new_rule_denies_its_tool() {
     sc.control().await;
     let minted = sc.mint().await;
     deny_tool(&sc.w, "everyone", &sc.id, "echo").await;
-    assert_dead(&sc, &minted, "a denied tool").await;
+    assert_access_lost(&sc, &minted, "a denied tool").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -280,7 +289,7 @@ async fn a_ticket_is_refused_once_its_tool_is_switched_off() {
     let minted = sc.mint().await;
     let page = post_switches(&sc.bob, "s", "chosen", &["search", "delete_db"]).await;
     assert_eq!(page.status, 303, "switching echo off must be accepted");
-    assert_dead(&sc, &minted, "a switched-off tool").await;
+    assert_access_lost(&sc, &minted, "a switched-off tool").await;
 }
 
 /// Saves server `s` with these settings.
@@ -299,6 +308,7 @@ async fn a_ticket_is_refused_once_uploads_are_turned_off() {
     let unknown = sc.unknown_ticket("s").await;
     assert_same_refusal(&reply, &unknown, "uploads turned off");
     assert!(sc.up.uploads().is_empty(), "nothing may reach upstream");
+    assert_eq!(rows_with(&sc, "refused").await, 1, "one refused row");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -307,7 +317,7 @@ async fn a_ticket_is_refused_once_the_upload_path_is_changed() {
     sc.control().await;
     let minted = sc.mint().await;
     change_server(&sc, "s", &sc.up.url(), "/elsewhere").await;
-    assert_dead(&sc, &minted, "a changed upload path").await;
+    assert_access_lost(&sc, &minted, "a changed upload path").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -317,7 +327,7 @@ async fn a_ticket_is_refused_once_the_upstream_address_is_changed() {
     let minted = sc.mint().await;
     let second = UploadServer::start(UpstreamOptions::default()).await;
     change_server(&sc, "s", &second.url(), UPLOAD_PATH).await;
-    assert_dead(&sc, &minted, "a changed upstream address").await;
+    assert_access_lost(&sc, &minted, "a changed upstream address").await;
     assert!(
         second.uploads().is_empty(),
         "nothing may reach the new address"
@@ -330,7 +340,7 @@ async fn a_ticket_is_refused_once_the_slug_is_changed() {
     sc.control().await;
     let minted = sc.mint().await;
     change_server(&sc, "t", &sc.up.url(), UPLOAD_PATH).await;
-    assert_dead(&sc, &minted, "the old path after a slug change").await;
+    assert_access_lost(&sc, &minted, "the old path after a slug change").await;
     let moved = format!("{}/t/uploads/{}/{TOKEN}", sc.w.base(), minted.ticket);
     let reply = put(&moved, b"late").await;
     let unknown = sc.unknown_ticket("t").await;
@@ -380,6 +390,12 @@ async fn access_removed_while_the_body_is_arriving_never_lets_the_upstream_recei
         "the upstream must not get the whole body"
     );
     assert_eq!(rows_with(&sc, "refused").await, 1);
+    let rows = sc.upload_rows().await;
+    let (_, detail) = rows
+        .iter()
+        .find(|(row, _)| row.outcome == "refused")
+        .expect("the refused row");
+    assert_eq!(detail, &format!("{LARGE} bytes, access was lost"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -410,6 +426,12 @@ async fn access_removed_while_the_answer_is_awaited_keeps_the_answer_from_the_ca
     );
     assert_eq!(sc.up.uploads().len(), 1, "one upload reached upstream");
     assert_eq!(rows_with(&sc, "refused").await, 1);
+    let rows = sc.upload_rows().await;
+    let (_, detail) = rows
+        .iter()
+        .find(|(row, _)| row.outcome == "refused")
+        .expect("the refused row");
+    assert_eq!(detail, "5 bytes, access was lost after the file was sent");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -676,28 +698,39 @@ async fn an_upload_without_a_plain_exact_length_in_bounds_is_refused_and_keeps_i
     sc.control().await;
     let oversize = format!("Content-Length: {}", DEFAULT_UPLOAD_BYTES + 1);
     let chunks: &[u8] = b"5\r\nhello\r\n0\r\n\r\n";
-    let framed: [(&str, Vec<&str>, &[u8], u16); 5] = [
-        ("no Content-Length", vec![], b"", 411),
+    /// What is wrong, the framing headers, the body, and the status and text of the refusal.
+    type Framed<'a> = (&'a str, Vec<&'a str>, &'a [u8], u16, &'a str);
+    let framed: [Framed; 5] = [
+        ("no Content-Length", vec![], b"", 411, NO_LENGTH),
         (
             "a chunked body",
             vec!["Transfer-Encoding: chunked"],
             chunks,
             411,
+            NO_LENGTH,
         ),
         (
             "a Content-Encoding",
             vec!["Content-Encoding: gzip", "Content-Length: 5"],
             b"hello",
             400,
+            ENCODED,
         ),
-        ("an empty body", vec!["Content-Length: 0"], b"", 400),
-        ("a length over the limit", vec![&oversize], b"", 413),
+        ("an empty body", vec!["Content-Length: 0"], b"", 400, EMPTY),
+        (
+            "a length over the limit",
+            vec![&oversize],
+            b"",
+            413,
+            TOO_LARGE,
+        ),
     ];
-    for (what, headers, body, status) in framed {
+    for (what, headers, body, status, text) in framed {
         let minted = sc.mint().await;
         let url = minted.target(TOKEN);
         let reply = raw_put(sc.w.base(), path_of(&sc, &url), &headers, body).await;
         assert_eq!(reply.status, status, "{what} must answer {status}");
+        assert_eq!(reply.text(), text, "{what}");
         still_works(&sc, &minted, b"hello", what).await;
     }
 
@@ -752,11 +785,8 @@ async fn a_body_shorter_than_declared_never_completes_upstream() {
         .await;
     stream.shutdown().await.expect("end the request early");
     let reply = read_answer(&mut stream).await;
-    assert!(
-        !(200..300).contains(&reply.status),
-        "a short body must not succeed, got {}",
-        reply.status
-    );
+    assert_eq!(reply.status, 400, "a short body must not succeed");
+    assert_eq!(reply.text(), BROKEN);
     sc.up
         .wait_uploads("the end of the upload", |uploads| {
             uploads
@@ -812,6 +842,9 @@ async fn a_trickled_body_ends_at_the_upload_deadline_and_frees_its_slot() {
             "a trickled body must not succeed, got {}",
             reply.status
         );
+        assert_eq!(reply.status, 408, "the client was the slow side");
+        assert_eq!(reply.header("connection"), Some("close"));
+        assert_eq!(reply.text(), LATE);
         assert!(
             took >= Duration::from_secs(2) && took < Duration::from_secs(10),
             "the upload must end at upload_seconds, it took {took:?}"
@@ -870,6 +903,7 @@ async fn a_third_running_upload_of_a_user_gets_429_and_keeps_its_ticket_while_an
     let third = sc.mint().await;
     let reply = put(&third.target(TOKEN), b"third").await;
     assert_eq!(reply.status, 429, "a third upload must answer 429");
+    assert_eq!(reply.text(), BUSY);
     assert!(
         reply
             .header("retry-after")
@@ -901,6 +935,40 @@ async fn a_third_running_upload_of_a_user_gets_429_and_keeps_its_ticket_while_an
         "the refused upload must have kept its ticket"
     );
     assert_eq!(sc.up.uploads().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_holds_two_uploads_does_not_block_the_same_users_upload_to_another() {
+    let sc = scene().await;
+    sc.control().await;
+    let (other, other_id) = upload_server(&sc.w, "b", UPLOAD_PATH).await;
+    sc.w.grant(BOB, &[sc.id.as_str(), other_id.as_str()]).await;
+    let tokens = sc.w.token(&sc.bob, "b").await;
+    let on_b = mint(&other, &sc.w.stateless_mcp("b", &tokens), "echo", "echo").await;
+    sc.up.hold();
+    let mut running = JoinSet::new();
+    for _ in 0..2 {
+        let url = sc.mint().await.target(TOKEN);
+        running.spawn(async move { put(&url, b"held").await });
+    }
+    sc.up
+        .wait_uploads("both held uploads", |uploads| uploads.len() == 2)
+        .await;
+    let third = sc.mint().await;
+    let reply = put(&third.target(TOKEN), b"third").await;
+    assert_eq!(reply.status, 429, "s has both slots taken");
+    let reply = put(&on_b.target(TOKEN), b"to b").await;
+    assert_eq!(
+        reply.status,
+        200,
+        "b must not be affected: {}",
+        reply.text()
+    );
+    assert_eq!(other.uploads().len(), 1);
+    sc.up.release();
+    while let Some(reply) = running.join_next().await {
+        assert_eq!(reply.expect("the upload task").status, 200);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -971,6 +1039,7 @@ async fn a_redirect_401_500_html_cookie_oversize_or_missing_answer_of_the_upstre
     let started = Instant::now();
     let reply = put(&minted.target(TOKEN), b"body").await;
     assert_eq!(reply.status, 502, "an answer that never comes must be 502");
+    assert_eq!(reply.text(), UNANSWERED);
     assert!(
         started.elapsed() < Duration::from_secs(15),
         "the gateway must give up in time, it took {:?}",
@@ -1179,6 +1248,7 @@ async fn an_upload_to_a_stopped_upstream_answers_502_uses_up_the_ticket_and_writ
     sc.up.down();
     let reply = put(&minted.target(TOKEN), b"body").await;
     assert_eq!(reply.status, 502, "a stopped upstream must answer 502");
+    assert_eq!(reply.text(), NOT_TAKEN);
     let unknown = sc.unknown_ticket("s").await;
     let again = put(&minted.target(TOKEN), b"body").await;
     assert_same_refusal(&again, &unknown, "the used up ticket");

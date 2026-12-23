@@ -18,7 +18,8 @@ use super::catalog;
 use super::combined;
 use super::intake::{Intake, intake};
 use super::sessions;
-use super::stream::{self, ACCESS_LOST, CHECK_FAILED, Owned, Watch};
+use super::stream::{self, ACCESS_LOST, CHECK_FAILED, Owed, Owned, Watch};
+use super::uploads;
 use super::upstream::{
     self, Cause, Fault, Kind, LIST_LIMIT, Outgoing, Target, TargetError, time_limit,
 };
@@ -193,14 +194,19 @@ pub(super) async fn post(ctx: &Ctx<'_>, headers: &HeaderMap, body: Body) -> Resp
         session.as_ref().map(|session| &session.header),
     );
     upstream_headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    // A call that reached here is allowed; nothing else carries the upload headers.
+    let upload = call
+        .as_deref()
+        .and_then(|tool| uploads::offer(ctx.state, &ctx.caller, &target, tool));
     let outgoing = Outgoing {
         method: Method::POST,
         headers: upstream_headers,
         body: bytes,
         with_secret: true,
         user_headers,
+        upload,
     };
-    let owed = call.as_deref().map(|name| Owed::new(ctx, name));
+    let owed = call.as_deref().map(|name| Owed::of(ctx.owned(), name));
     match upstream::send(ctx.state, &target, outgoing).await {
         Ok(response) => relay_post(ctx, &message, owed, switches, response).await,
         Err(Fault(cause)) => fault(ctx, owed, cause).await,
@@ -257,6 +263,7 @@ pub(super) async fn get_or_delete(ctx: &Ctx<'_>, method: &Method, headers: &Head
         body: Bytes::new(),
         with_secret: true,
         user_headers,
+        upload: None,
     };
     let sent = upstream::send(ctx.state, &target, outgoing).await;
     if *method == Method::DELETE {
@@ -1311,68 +1318,6 @@ async fn record_session(ctx: &Ctx<'_>, issued: Option<HeaderValue>) -> Option<He
 /// One tool_call row. A failed write is reported and never changes the answer.
 async fn record(ctx: &Ctx<'_>, tool: &str, decision: &str, outcome: &str, detail: &str) {
     stream::record(&ctx.owned(), tool, decision, outcome, detail).await;
-}
-
-/// The detail of the row of a call whose client left before the answer.
-const LEFT: &str = "the client left before the answer";
-
-/// The activity row a tools/call owes once it went upstream. Dropped unsettled, because the client
-/// left, it writes the row from its own task.
-pub(super) struct Owed {
-    ctx: Option<Owned>,
-    tool: String,
-}
-
-impl Owed {
-    fn new(ctx: &Ctx<'_>, tool: &str) -> Owed {
-        Owed::of(ctx.owned(), tool)
-    }
-
-    pub(super) fn of(owned: Owned, tool: &str) -> Owed {
-        Owed {
-            ctx: Some(owned),
-            tool: tool.to_owned(),
-        }
-    }
-
-    /// Writes the row with `outcome` and `detail` in its own task and waits for it, so a dropped waiter
-    /// writes nothing more.
-    pub(super) async fn settle(mut self, outcome: &str, detail: &str) {
-        let Some(owned) = self.ctx.take() else {
-            return;
-        };
-        let tool = std::mem::take(&mut self.tool);
-        let (outcome, detail) = (outcome.to_owned(), detail.to_owned());
-        let written = tokio::spawn(async move {
-            stream::record(&owned, &tool, "allow", &outcome, &detail).await;
-        });
-        if let Err(err) = written.await {
-            report::failure("activity row", &err);
-        }
-    }
-
-    /// Gives the row to the stream relay, which writes it when the stream ends.
-    pub(super) fn hand_over(mut self) {
-        self.ctx = None;
-    }
-}
-
-impl Drop for Owed {
-    // Unsettled only when the handler was dropped, so the client left before the answer.
-    fn drop(&mut self) {
-        let Some(owned) = self.ctx.take() else {
-            return;
-        };
-        let tool = std::mem::take(&mut self.tool);
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    stream::record(&owned, &tool, "allow", "error", LEFT).await;
-                });
-            }
-            Err(err) => report::failure("activity row", &err),
-        }
-    }
 }
 
 /// `text` cut to at most `limit` bytes, on a character boundary.
